@@ -1,0 +1,120 @@
+// js/sync.js - Offline-first cloud sync engine (Bulletproof Async Version)
+const SYNC_SCHOOL_ID = 'school-main';
+
+const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyBt-BxV55ayGfHBdJCB0z9cAuVJF3ShWw8",
+    authDomain: "mount-zion-sync.firebaseapp.com",
+    projectId: "mount-zion-sync",
+    storageBucket: "mount-zion-sync.firebasestorage.app",
+    messagingSenderId: "487520115866",
+    appId: "1:487520115866:web:20bb99a8ff15dd46a65323"
+};
+
+const Sync = {
+    ready: false,
+    waited: false,
+    db: null,
+    suppress: false,
+    lastPush: {},
+    lastRemote: {},
+    pending: {},
+    readyResolvers: [],
+
+    init(config) {
+        if (String(config.apiKey).includes('PASTE_')) {
+            console.warn('Sync disabled: Config missing.');
+            this._setReady();
+            return;
+        }
+        
+        // Smart polling: Wait for the async Firebase scripts to finish loading
+        const tryInit = () => {
+            if (!window.firebase) {
+                setTimeout(tryInit, 200); // Check again in 200ms
+                return;
+            }
+            
+            try {
+                if (!firebase.apps.length) firebase.initializeApp(config);
+                this.db = firebase.firestore();
+                firebase.auth().signInAnonymously()
+                    .then(() => {
+                        console.log("✅ Firebase connected. Sync active.");
+                        this._subscribe();
+                    })
+                    .catch(err => { 
+                        console.error('Sync auth error (Is Anonymous enabled in Firebase Console?):', err); 
+                        this._setReady(); 
+                    });
+            } catch (e) {
+                console.error('Sync init failed:', e);
+                this._setReady();
+            }
+            setTimeout(() => this._setReady(), 3000);
+        };
+        
+        tryInit();
+    },
+
+    whenReady() {
+        return new Promise(res => this.ready ? res() : this.readyResolvers.push(res));
+    },
+
+    _setReady() {
+        if (this.ready) return;
+        this.ready = true;
+        this.readyResolvers.forEach(f => f());
+        this.readyResolvers = [];
+    },
+
+    col() {
+        if (!this.db) return null;
+        return this.db.collection('schools').doc(SYNC_SCHOOL_ID).collection('data');
+    },
+
+    _subscribe() {
+        if (!this.db) return this._setReady();
+        this.col().onSnapshot(snap => {
+            snap.docChanges().forEach(ch => {
+                const key = ch.doc.id;
+                const remote = ch.doc.data();
+                if (!remote || typeof remote.updatedAt !== 'number') return;
+                if (this.lastPush[key] && remote.updatedAt <= this.lastPush[key]) return;
+                if (this.lastRemote[key] && remote.updatedAt <= this.lastRemote[key]) return;
+                this.lastRemote[key] = remote.updatedAt;
+                this.suppress = true;
+                Store.set(key, remote.v);
+                this.suppress = false;
+                if (window.UI && UI.onRemoteUpdate) UI.onRemoteUpdate(key);
+            });
+            this._setReady();
+        }, err => { 
+            console.error('Sync listener error (Check Firestore Rules):', err); 
+            this._setReady(); 
+        });
+    },
+
+    push(key, value) {
+        if (!this.db || this.suppress) return;
+        clearTimeout(this.pending[key]);
+        this.pending[key] = setTimeout(() => {
+            const ts = Date.now();
+            this.lastPush[key] = ts;
+            this.lastRemote[key] = ts;
+            const officer = (window.UI && UI.currentSession && UI.currentSession.username) || 'system';
+            this.col().doc(key).set({ v: value, updatedAt: ts, officer }, { merge: true })
+                .catch(e => console.error('Sync push failed for', key, e));
+        }, 400);
+    },
+
+    wipeAll() {
+        if (!this.db) return;
+        this.col().get().then(snap => {
+            const batch = this.db.batch();
+            snap.forEach(d => batch.delete(d.ref));
+            return batch.commit();
+        }).catch(e => console.error('Sync wipe failed:', e));
+    }
+};
+
+Sync.init(FIREBASE_CONFIG);

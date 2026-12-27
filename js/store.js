@@ -6,9 +6,10 @@ const Store = {
         return data ? JSON.parse(data) : null;
     },
 
-    // Save data to local storage
+    // Save data to local storage + push to cloud (when Sync is available)
     set(key, value) {
         localStorage.setItem(`alpha_tech_${key}`, JSON.stringify(value));
+        if (window.Sync) Sync.push(key, value);   // ← SYNC HOOK
     },
 
     // Initialize the database on first run
