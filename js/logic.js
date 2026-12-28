@@ -319,6 +319,7 @@ const UI = {
     currentScreen: 'login',
     pendingConfirmCallback: null,
     lastReportPDF: null,
+    _popstateBound: false,
 
     getLocalDateStr() {
         const d = new Date();
@@ -458,7 +459,17 @@ const UI = {
     },
 
     init() {
-        window.addEventListener('popstate', (e) => this.handlePopState(e));
+        // Wait for the first cloud sync before choosing a screen
+        // (fixes "Create Admin" appearing on new devices)
+        if (window.Sync && !Sync.ready && !Sync.waited) {
+            Sync.waited = true;
+            Sync.whenReady().then(() => this.init());
+            return;
+        }
+        if (!this._popstateBound) {
+            this._popstateBound = true;
+            window.addEventListener('popstate', (e) => this.handlePopState(e));
+        }
         const session = Store.get('current_session');
         if (!Auth.isAdminSetup()) { 
             this.navigateTo('setup-screen');
@@ -510,6 +521,16 @@ const UI = {
 
     async completeSetup() {
         if (!document.getElementById('recovery-confirm').checked) { alert("You must confirm that you have written down the recovery phrase."); return; }
+        // Safety: never overwrite an existing cloud admin account
+        if (window.Sync && Sync.db) {
+            try {
+                const cloudAdmin = await Sync.col().doc('admin_user').get();
+                if (cloudAdmin.exists) {
+                    alert("⚠️ This school already has an Admin account in the cloud.\n\nPlease log in instead of creating a new account.");
+                    return;
+                }
+            } catch (e) { console.warn('Cloud admin check skipped:', e); }
+        }
         const username = document.getElementById('setup-username').value.trim();
         const password = document.getElementById('setup-password').value;
         await Auth.createAdmin(username, password, this.currentRecoveryPhrase);
@@ -929,10 +950,28 @@ const UI = {
     },
 
     pushAllDataToCloud() {
-        if (!window.Sync || !Sync.db) {
-            return alert("⚠️ Sync is not connected to the cloud yet. Please wait a few seconds and try again.");
-        }
-        
+        const self = this;
+        const start = Date.now();
+
+        const tryPush = () => {
+            if (window.Sync && Sync.db) {
+                self._doPushAll();
+                return;
+            }
+            if (Date.now() - start > 10000) {
+                let reason;
+                if (!window.Sync) reason = "sync.js is not loaded (check index.html script tags / clear browser cache).";
+                else if (typeof window.firebase === 'undefined') reason = "Firebase SDK scripts did not load (check internet, ad-blocker, or clear cache).";
+                else reason = "Firebase loaded but initialization failed (open F12 Console and look for the red error).";
+                return alert("⚠️ Sync still not connected after 10 seconds.\n\nLikely cause: " + reason);
+            }
+            setTimeout(tryPush, 500);
+        };
+
+        tryPush();
+    },
+
+    _doPushAll() {
         this.showConfirm("Upload ALL local data to the cloud?\n\nThis will push your classes, students, users, and settings so they work on every device.", () => {
             const keysToSync = [
                 'classes', 'admin_user', 'cashier_user', 'users',
@@ -941,7 +980,6 @@ const UI = {
                 'toiletries_required', 'toiletries_checklist',
                 'daily_reports', 'initialized'
             ];
-            
             let pushedCount = 0;
             keysToSync.forEach(key => {
                 const value = Store.get(key);
@@ -950,14 +988,12 @@ const UI = {
                     pushedCount++;
                 }
             });
-            
             const dateStr = this.getLocalDateStr();
             const roster = Store.get(`roster_${dateStr}`);
             if (roster) {
                 Sync.push(`roster_${dateStr}`, roster);
                 pushedCount++;
             }
-            
             alert(`✅ Successfully pushed ${pushedCount} data items to the cloud!\n\nAll devices will now see your students, classes, and staff accounts.`);
         });
     },
@@ -985,6 +1021,12 @@ const UI = {
 
     onRemoteUpdate(key) {
         if (key === 'current_session') return;
+        // If the cloud admin arrives while we're stuck on Setup, jump to Login
+        if (key === 'admin_user' && this.currentScreen === 'setup-screen') {
+            this.navigateTo('login-screen');
+            this.toggleForgotPasswordLink();
+            return;
+        }
         try {
             if (this.currentScreen === 'dashboard-screen') {
                 this.renderDashboard();
@@ -2537,4 +2579,5 @@ const UI = {
         return remarks[grade] || 'N/A';
     }
 };
-window.UI = UI;              // ← ADD THIS LINE (exposes UI to window for the sync engine)
+
+window.UI = UI;              // ← exposes UI to window for the sync engine

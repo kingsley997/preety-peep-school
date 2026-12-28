@@ -28,6 +28,9 @@ const Sync = {
             return;
         }
 
+        // Global safety: never block the app more than 8 seconds
+        setTimeout(() => this._setReady(), 8000);
+
         // Poll every 200ms until ALL Firebase SDK scripts (app, auth, firestore) finish loading
         const tryInit = () => {
             // Wait until app, auth, AND firestore scripts have ALL loaded
@@ -51,7 +54,6 @@ const Sync = {
                 console.error('Sync init failed:', e);
                 this._setReady();
             }
-            setTimeout(() => this._setReady(), 3000);
         };
 
         tryInit();

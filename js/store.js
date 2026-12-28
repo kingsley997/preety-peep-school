@@ -1,29 +1,38 @@
 // js/store.js
 const Store = {
-    // Load data from local storage
     get(key) {
         const data = localStorage.getItem(`alpha_tech_${key}`);
         return data ? JSON.parse(data) : null;
     },
 
-    // Save data to local storage + push to cloud (when Sync is available)
     set(key, value) {
         localStorage.setItem(`alpha_tech_${key}`, JSON.stringify(value));
-        if (window.Sync) Sync.push(key, value);   // ← SYNC HOOK
+        if (window.Sync) Sync.push(key, value);
     },
 
-    // Initialize the database on first run
     init() {
-        // Check if we already have data
-        if (!this.get('initialized')) {
+        if (this.get('initialized')) {
+            console.log("Database already exists. Loading data...");
+            console.log("Classes:", this.get('classes'));
+            return;
+        }
+
+        // Fresh device: consult the cloud BEFORE seeding anything
+        if (window.Sync) {
+            Sync.whenReady().then(() => {
+                if (this.get('initialized')) {
+                    console.log("☁️ Cloud data received. Loading school data...");
+                    console.log("Classes:", this.get('classes'));
+                    return;
+                }
+                console.log("First time running (cloud empty). Seeding database...");
+                Seed.generate();
+                this.set('initialized', true);
+            });
+        } else {
             console.log("First time running. Seeding database...");
             Seed.generate();
             this.set('initialized', true);
-        } else {
-            console.log("Database already exists. Loading data...");
         }
-        
-        // Log the data to the console so you can see it
-        console.log("Classes:", this.get('classes'));
     }
 };
