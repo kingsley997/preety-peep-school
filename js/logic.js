@@ -2537,3 +2537,4 @@ const UI = {
         return remarks[grade] || 'N/A';
     }
 };
+window.UI = UI;              // ← ADD THIS LINE (exposes UI to window for the sync engine)

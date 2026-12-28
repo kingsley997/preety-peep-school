@@ -144,3 +144,5 @@ const Sync = {
 };
 
 Sync.init(FIREBASE_CONFIG);
+window.Sync = Sync;          // ← ADD THIS LINE (exposes Sync to window for cross-file guards)
+Sync.init(FIREBASE_CONFIG);
