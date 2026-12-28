@@ -1,4 +1,4 @@
-// js/sync.js - Offline-first cloud sync engine (Bulletproof Async Version)
+// js/sync.js - Offline-first cloud sync engine (Fixed for initial data pull)
 const SYNC_SCHOOL_ID = 'school-main';
 
 const FIREBASE_CONFIG = {
@@ -19,18 +19,18 @@ const Sync = {
     lastRemote: {},
     pending: {},
     readyResolvers: [],
+    initialSyncComplete: false,
 
     init(config) {
-        if (String(config.apiKey).includes('PASTE_')) {
-            console.warn('Sync disabled: Config missing.');
+        if (!window.firebase || String(config.apiKey).includes('PASTE_')) {
+            console.warn('Sync disabled: Firebase SDK or config missing. Running local-only.');
             this._setReady();
             return;
         }
         
-        // Smart polling: Wait for the async Firebase scripts to finish loading
         const tryInit = () => {
             if (!window.firebase) {
-                setTimeout(tryInit, 200); // Check again in 200ms
+                setTimeout(tryInit, 200);
                 return;
             }
             
@@ -39,7 +39,7 @@ const Sync = {
                 this.db = firebase.firestore();
                 firebase.auth().signInAnonymously()
                     .then(() => {
-                        console.log("✅ Firebase connected. Sync active.");
+                        console.log("✅ Firebase authenticated. Starting sync...");
                         this._subscribe();
                     })
                     .catch(err => { 
@@ -50,7 +50,7 @@ const Sync = {
                 console.error('Sync init failed:', e);
                 this._setReady();
             }
-            setTimeout(() => this._setReady(), 3000);
+            setTimeout(() => this._setReady(), 5000);
         };
         
         tryInit();
@@ -74,19 +74,51 @@ const Sync = {
 
     _subscribe() {
         if (!this.db) return this._setReady();
+        
+        console.log("📡 Subscribing to Firestore changes...");
+        
         this.col().onSnapshot(snap => {
+            console.log(`📥 Received ${snap.docChanges().length} document changes from cloud`);
+            
+            let updatedKeys = [];
+            
             snap.docChanges().forEach(ch => {
                 const key = ch.doc.id;
                 const remote = ch.doc.data();
+                
                 if (!remote || typeof remote.updatedAt !== 'number') return;
-                if (this.lastPush[key] && remote.updatedAt <= this.lastPush[key]) return;
-                if (this.lastRemote[key] && remote.updatedAt <= this.lastRemote[key]) return;
+                
+                // Skip our own recent pushes (echo prevention)
+                if (this.lastPush[key] && remote.updatedAt <= this.lastPush[key]) {
+                    console.log(`⏭️ Skipping ${key} (own echo)`);
+                    return;
+                }
+                
+                // Skip if we already have newer data
+                if (this.lastRemote[key] && remote.updatedAt <= this.lastRemote[key]) {
+                    console.log(`⏭️ Skipping ${key} (already have newer)`);
+                    return;
+                }
+                
+                console.log(`✅ Syncing ${key} from cloud (updatedAt: ${new Date(remote.updatedAt).toISOString()})`);
                 this.lastRemote[key] = remote.updatedAt;
                 this.suppress = true;
                 Store.set(key, remote.v);
                 this.suppress = false;
-                if (window.UI && UI.onRemoteUpdate) UI.onRemoteUpdate(key);
+                updatedKeys.push(key);
             });
+            
+            // Mark initial sync as complete after first snapshot
+            if (!this.initialSyncComplete) {
+                this.initialSyncComplete = true;
+                console.log("✅ Initial sync complete. Cloud data loaded.");
+            }
+            
+            // Trigger UI refresh for updated keys
+            if (window.UI && UI.onRemoteUpdate && updatedKeys.length > 0) {
+                updatedKeys.forEach(key => UI.onRemoteUpdate(key));
+            }
+            
             this._setReady();
         }, err => { 
             console.error('Sync listener error (Check Firestore Rules):', err); 
@@ -96,14 +128,19 @@ const Sync = {
 
     push(key, value) {
         if (!this.db || this.suppress) return;
+        
         clearTimeout(this.pending[key]);
         this.pending[key] = setTimeout(() => {
             const ts = Date.now();
             this.lastPush[key] = ts;
             this.lastRemote[key] = ts;
             const officer = (window.UI && UI.currentSession && UI.currentSession.username) || 'system';
+            
+            console.log(`📤 Pushing ${key} to cloud (updatedAt: ${new Date(ts).toISOString()})`);
+            
             this.col().doc(key).set({ v: value, updatedAt: ts, officer }, { merge: true })
-                .catch(e => console.error('Sync push failed for', key, e));
+                .then(() => console.log(`✅ ${key} pushed successfully`))
+                .catch(e => console.error(`❌ Sync push failed for ${key}:`, e));
         }, 400);
     },
 
@@ -114,6 +151,24 @@ const Sync = {
             snap.forEach(d => batch.delete(d.ref));
             return batch.commit();
         }).catch(e => console.error('Sync wipe failed:', e));
+    },
+
+    // Force refresh from cloud (useful for login scenarios)
+    forceRefresh() {
+        if (!this.db) return Promise.resolve();
+        
+        return this.col().get().then(snap => {
+            snap.forEach(doc => {
+                const key = doc.id;
+                const remote = doc.data();
+                if (!remote || typeof remote.updatedAt !== 'number') return;
+                
+                this.suppress = true;
+                Store.set(key, remote.v);
+                this.suppress = false;
+            });
+            console.log("🔄 Force refresh complete");
+        }).catch(err => console.error('Force refresh failed:', err));
     }
 };
 

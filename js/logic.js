@@ -31,8 +31,22 @@ const Auth = {
         Store.set('admin_user', { username, passwordHash: hashedPassword, recoveryHash: hashedRecovery, role: 'admin' });
     },
     async login(username, password, role) {
+        // SAFE cloud refresh: pull the latest accounts before checking credentials.
+        // Guarded + capped at 2.5s so login NEVER breaks or hangs (even offline).
+        if (window.Sync && Sync.db && typeof Sync.forceRefresh === 'function') {
+            try {
+                await Promise.race([
+                    Sync.forceRefresh(),
+                    new Promise(resolve => setTimeout(resolve, 2500))
+                ]);
+                console.log("✅ Cloud data refreshed before login");
+            } catch (err) {
+                console.warn("⚠️ Cloud refresh skipped, using local data:", err);
+            }
+        }
+
         const hashedInput = await this.hashString(password);
-        
+
         // Check admin account
         if (role === 'admin') {
             const adminData = Store.get('admin_user');
@@ -40,7 +54,7 @@ const Auth = {
                 return true;
             }
         }
-        
+
         // Check cashier account (legacy single cashier)
         if (role === 'cashier') {
             const cashierData = Store.get('cashier_user');
@@ -48,14 +62,14 @@ const Auth = {
                 return true;
             }
         }
-        
-        // Check synced users array (new multi-role system)
+
+        // Check synced users array (multi-role staff system)
         const users = Store.get('users') || [];
         const user = users.find(u => u.username === username && u.role === role && !u.disabled);
         if (user && hashedInput === user.passwordHash) {
             return true;
         }
-        
+
         return false;
     }
 };
@@ -946,6 +960,44 @@ const UI = {
             
             alert(`✅ Successfully pushed ${pushedCount} data items to the cloud!\n\nAll devices will now see your students, classes, and staff accounts.`);
         });
+    },
+
+    forceSyncFromCloud() {
+        if (!window.Sync || !Sync.db || typeof Sync.forceRefresh !== 'function') {
+            return alert("⚠️ Sync is not connected to the cloud yet. Please wait a few seconds and try again.");
+        }
+        Sync.forceRefresh().then(() => {
+            alert("✅ Successfully downloaded the latest data from the cloud!\n\nAll cashier accounts, students and settings are now up to date on this device.");
+            if (this.currentScreen === 'admin-settings-screen') {
+                this.renderAdminSettings();
+                this.renderReportsList();
+            } else if (this.currentScreen === 'dashboard-screen') {
+                this.renderDashboard();
+            } else if (this.currentScreen === 'class-portal-screen') {
+                const q = document.getElementById('student-search');
+                this.renderClassPortal(this.currentClassId, q ? q.value : '');
+            }
+        }).catch(err => {
+            console.error('Force sync failed:', err);
+            alert("⚠️ Failed to sync from cloud. Please check your internet connection and try again.");
+        });
+    },
+
+    onRemoteUpdate(key) {
+        if (key === 'current_session') return;
+        try {
+            if (this.currentScreen === 'dashboard-screen') {
+                this.renderDashboard();
+            } else if (this.currentScreen === 'class-portal-screen') {
+                const q = document.getElementById('student-search');
+                this.renderClassPortal(this.currentClassId, q ? q.value : '');
+            } else if (this.currentScreen === 'admin-settings-screen') {
+                this.renderAdminSettings();
+                this.renderReportsList();
+            }
+        } catch (e) {
+            console.warn('Remote UI refresh skipped:', e);
+        }
     },
 
     saveAdminFees() {
@@ -2201,7 +2253,7 @@ const UI = {
         classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
     },
 
-    onReportClassChange() {
+    onAssessReportClassChange() {
         const classId = document.getElementById('assess-report-class-select').value;
         const studentSelect = document.getElementById('assess-report-student-select');
         const studentGroup = document.getElementById('assess-report-student-select-group');
