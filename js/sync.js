@@ -28,9 +28,10 @@ const Sync = {
             return;
         }
 
-        // Poll every 200ms until the async Firebase scripts finish loading
+        // Poll every 200ms until ALL Firebase SDK scripts (app, auth, firestore) finish loading
         const tryInit = () => {
-            if (!window.firebase) {
+            // Wait until app, auth, AND firestore scripts have ALL loaded
+            if (!window.firebase || !window.firebase.auth || !window.firebase.firestore) {
                 setTimeout(tryInit, 200);
                 return;
             }
