@@ -49,8 +49,9 @@
             <a href="#" class="sidebar-link" onclick="UI.navigateToModule('school-fees'); return false;">
                 <span class="sidebar-icon">🎓</span><span class="sidebar-text">School Fees</span>
             </a>
-            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('assessment'); return false;">
+                        <a href="#" class="sidebar-link" onclick="UI.navigateToModule('assessment'); return false;">
                 <span class="sidebar-icon">📝</span><span class="sidebar-text">Assessment</span>
+            </a>
             <a href="https://sms.arkesel.com" target="_blank" rel="noopener noreferrer" class="sidebar-link" title="Open Arkesel Bulk SMS Platform"
                  onclick="UI.closeSidebar(); window.open('https://sms.arkesel.com', '_blank', 'noopener'); return false;">
                 <span class="sidebar-icon">💬</span><span class="sidebar-text">SMS</span>
@@ -409,7 +410,7 @@
             <div class="student-list-container" id="student-list-container"></div>
         </div>
 
-        <!-- SCREEN: Admin Settings -->
+                <!-- SCREEN: Admin Settings -->
         <div id="admin-settings-screen" style="display: none;">
             <div class="portal-header">
                 <button class="btn btn-primary" onclick="UI.goBackFromSettings()" style="padding: 0.5rem 1rem;">← Back to Dashboard</button>
@@ -427,6 +428,29 @@
                     </div>
                 </div>
                 <button class="btn btn-accent" onclick="UI.saveCashierAccount()">💾 Save Cashier Credentials</button>
+            </div>
+            <div class="settings-container" style="margin-bottom: 2rem;">
+                <h3 style="color: var(--color-primary); margin-bottom: 0.5rem;">👥 Staff Access Management (Synced)</h3>
+                <p style="color: var(--color-text-muted); font-size: 0.9rem; margin-bottom: 1.5rem;">Create logins for teachers & cash officers. Access works on every device instantly.</p>
+                <div class="form-group"><label>Username</label><input type="text" id="user-username" class="form-input" placeholder="e.g., teacher1"></div>
+                <div class="form-group">
+                    <label>Password</label>
+                    <div class="password-wrapper">
+                        <input type="password" id="user-password" class="form-input" placeholder="Set secure password">
+                        <button type="button" class="eye-btn" onclick="UI.togglePassword('user-password', this)">👁️</button>
+                    </div>
+                </div>
+                <div class="form-group"><label>Role</label>
+                    <select id="user-role" class="form-select">
+                        <option value="cashier">Cash Officer</option>
+                        <option value="teacher">Teacher</option>
+                        <option value="admin">Admin</option>
+                    </select>
+                </div>
+                <button class="btn btn-accent" onclick="UI.saveUserAccount()">💾 Save User Access</button>
+                <button class="btn btn-primary" style="margin-top: 1rem; background: linear-gradient(180deg, #667eea, #764ba2);" onclick="UI.pushAllDataToCloud()">☁️ Upload All Data to Cloud</button>
+                <p style="color: var(--color-text-muted); font-size: 0.8rem; margin-top: 0.5rem;">Click this once to sync all existing students, classes, and accounts to the cloud.</p>
+                <div id="users-list-container" style="margin-top: 1.5rem;"></div>
             </div>
             <div class="settings-container" style="margin-bottom: 2rem;">
                 <h3 style="color: var(--color-primary); margin-bottom: 1rem;">💰 Class Fee Management</h3>

@@ -31,11 +31,32 @@ const Auth = {
         Store.set('admin_user', { username, passwordHash: hashedPassword, recoveryHash: hashedRecovery, role: 'admin' });
     },
     async login(username, password, role) {
-        const userKey = role === 'admin' ? 'admin_user' : 'cashier_user';
-        const userData = Store.get(userKey);
-        if (!userData) return false;
         const hashedInput = await this.hashString(password);
-        return hashedInput === userData.passwordHash && userData.username === username;
+        
+        // Check admin account
+        if (role === 'admin') {
+            const adminData = Store.get('admin_user');
+            if (adminData && adminData.username === username && hashedInput === adminData.passwordHash) {
+                return true;
+            }
+        }
+        
+        // Check cashier account (legacy single cashier)
+        if (role === 'cashier') {
+            const cashierData = Store.get('cashier_user');
+            if (cashierData && cashierData.username === username && hashedInput === cashierData.passwordHash) {
+                return true;
+            }
+        }
+        
+        // Check synced users array (new multi-role system)
+        const users = Store.get('users') || [];
+        const user = users.find(u => u.username === username && u.role === role && !u.disabled);
+        if (user && hashedInput === user.passwordHash) {
+            return true;
+        }
+        
+        return false;
     }
 };
 
@@ -329,6 +350,7 @@ const UI = {
         if (input === 'RESET') {
             localStorage.clear();
             sessionStorage.clear();
+            if (window.Sync) Sync.wipeAll();
             alert("System has been factory reset. Reloading...");
             location.reload();
         } else {
@@ -678,7 +700,6 @@ const UI = {
                     actionHTML = `<button class="btn-icon btn-undo" onclick="UI.resetStatus('${classId}', '${student.id}')" title="Reset to Unpaid">↩️</button>`;
                 }
                 
-                // UPDATED UI: Only the red "Delete Permanently" button remains
                 htmlContent += `
                     <div class="student-row">
                         <div class="student-info"><span class="student-name">${student.name}</span>${badgeHTML}</div>
@@ -719,10 +740,8 @@ const UI = {
     markNotPaying(classId, studentId) { this.updateStudentStatus(classId, studentId, 'exempt'); },
     resetStatus(classId, studentId) { this.showConfirm("Reset this student to Unpaid?", () => { this.updateStudentStatus(classId, studentId, 'unpaid'); }); },
 
-    // Permanently deletes the student from Master List AND Today's Roster
     deleteStudentPermanently(classId, studentId) {
         this.showConfirm("⚠️ PERMANENTLY DELETE this student?\n\nThey will be instantly removed from the Feeding Fee, Toiletries, School Fees, and Assessment portals.", () => {
-            // 1. Remove from Master Classes (Fixes Assessment, School Fees, Toiletries, and tomorrow's roster)
             const classes = Store.get('classes') || [];
             const masterCls = classes.find(c => c.id === classId);
             if (masterCls) {
@@ -730,7 +749,6 @@ const UI = {
                 Store.set('classes', classes);
             }
 
-            // 2. Remove from Today's Roster (Fixes today's Feeding Fee portal instantly)
             const dateStr = this.getLocalDateStr();
             const roster = Store.get(`roster_${dateStr}`);
             if (roster) {
@@ -741,7 +759,6 @@ const UI = {
                 }
             }
 
-            // 3. Re-render current screen to reflect changes instantly
             const searchVal = document.getElementById('student-search') ? document.getElementById('student-search').value : '';
             this.renderClassPortal(classId, searchVal);
             
@@ -826,6 +843,7 @@ const UI = {
             </div>`;
         });
         container.innerHTML = settingsHtml;
+        this.renderUsersList();
     },
 
     async saveCashierAccount() {
@@ -833,11 +851,101 @@ const UI = {
         const password = document.getElementById('cashier-password').value;
         if (!username) return alert("Please enter a username.");
         if (!password) return alert("Please enter a password.");
+        if (password.length < 4) return alert("Password must be at least 4 characters.");
         const hashedPassword = await Auth.hashString(password);
         Store.set('cashier_user', { username, passwordHash: hashedPassword, role: 'cashier' });
-        alert(`✅ Cashier account saved!\nUsername: ${username}`);
+        alert(`✅ Cashier account saved!\n\nUsername: ${username}\n\nThis account is now active on every device connected to your school system.`);
         document.getElementById('cashier-password').value = '';
         history.back();
+    },
+
+    async saveUserAccount() {
+        const username = document.getElementById('user-username').value.trim();
+        const password = document.getElementById('user-password').value;
+        const role = document.getElementById('user-role').value;
+        if (!username || !password) return alert("Please enter a username and password.");
+        if (password.length < 4) return alert("Password must be at least 4 characters.");
+        const users = Store.get('users') || [];
+        if (users.some(u => u.username === username)) return alert("That username already exists.");
+        const hashed = await Auth.hashString(password);
+        users.push({ id: 'user_' + Date.now(), username, passwordHash: hashed, role, disabled: false, createdAt: this.getLocalDateStr() });
+        Store.set('users', users);
+        document.getElementById('user-username').value = '';
+        document.getElementById('user-password').value = '';
+        this.renderUsersList();
+        alert(`✅ Access created for ${username} (${role}). It now works on every device.`);
+    },
+
+    renderUsersList() {
+        const container = document.getElementById('users-list-container');
+        if (!container) return;
+        const users = Store.get('users') || [];
+        if (!users.length) {
+            container.innerHTML = '<p style="color: var(--color-text-muted); font-size: 0.9rem;">No staff accounts yet. Create one above — it will work on every device instantly.</p>';
+            return;
+        }
+        container.innerHTML = users.map((u, i) => `
+            <div class="settings-row">
+                <div>
+                    <strong style="color: var(--color-primary);">${esc(u.username)}</strong>
+                    <span class="status-badge ${u.disabled ? 'status-absent' : (u.role === 'admin' ? 'status-exempt' : 'status-paid')}" style="margin-left:8px;">${u.disabled ? 'Disabled' : u.role}</span>
+                </div>
+                <div style="display:flex; gap:0.5rem;">
+                    <button class="btn" style="padding:0.4rem 0.8rem; font-size:0.8rem; background:#f1f5f9; color:var(--color-text-main);" onclick="UI.toggleUserDisabled(${i})">${u.disabled ? 'Enable' : 'Disable'}</button>
+                    <button class="btn" style="padding:0.4rem 0.8rem; font-size:0.8rem; background:var(--color-danger-light); color:var(--color-danger);" onclick="UI.deleteUser(${i})">Delete</button>
+                </div>
+            </div>`).join('');
+    },
+
+    toggleUserDisabled(i) {
+        const users = Store.get('users') || [];
+        if (!users[i]) return;
+        users[i].disabled = !users[i].disabled;
+        Store.set('users', users);
+        this.renderUsersList();
+    },
+
+    deleteUser(i) {
+        this.showConfirm("Remove this person's access on every device?", () => {
+            const users = Store.get('users') || [];
+            users.splice(i, 1);
+            Store.set('users', users);
+            this.renderUsersList();
+        });
+    },
+
+    pushAllDataToCloud() {
+        if (!window.Sync || !Sync.db) {
+            return alert("⚠️ Sync is not connected to the cloud yet. Please wait a few seconds and try again.");
+        }
+        
+        this.showConfirm("Upload ALL local data to the cloud?\n\nThis will push your classes, students, users, and settings so they work on every device.", () => {
+            const keysToSync = [
+                'classes', 'admin_user', 'cashier_user', 'users',
+                'school_fee_types', 'student_fee_payments',
+                'assessment_subjects', 'assessment_scores',
+                'toiletries_required', 'toiletries_checklist',
+                'daily_reports', 'initialized'
+            ];
+            
+            let pushedCount = 0;
+            keysToSync.forEach(key => {
+                const value = Store.get(key);
+                if (value !== null && value !== undefined) {
+                    Sync.push(key, value);
+                    pushedCount++;
+                }
+            });
+            
+            const dateStr = this.getLocalDateStr();
+            const roster = Store.get(`roster_${dateStr}`);
+            if (roster) {
+                Sync.push(`roster_${dateStr}`, roster);
+                pushedCount++;
+            }
+            
+            alert(`✅ Successfully pushed ${pushedCount} data items to the cloud!\n\nAll devices will now see your students, classes, and staff accounts.`);
+        });
     },
 
     saveAdminFees() {
