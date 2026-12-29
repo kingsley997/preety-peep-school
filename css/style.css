@@ -453,3 +453,60 @@ body {
 *::-webkit-scrollbar-track { background: #f3e7d3; border-radius: 10px; }
 *::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #fbaf3b, var(--color-accent, #f59e0b)); border-radius: 10px; border: 2px solid #f3e7d3; }
 *::-webkit-scrollbar-thumb:hover { background: var(--color-accent-deep, #d97706); }
+/* css/style.css — append at the end */
+
+/* Live-sync badge */
+.sync-badge {
+    display: inline-flex; align-items: center; gap: 0.45rem;
+    margin-top: 0.4rem; padding: 0.28rem 0.7rem;
+    border-radius: 999px; font-size: 0.72rem; font-weight: 700;
+    letter-spacing: 0.04em; text-transform: uppercase;
+    border: 1px solid transparent; width: fit-content;
+}
+.sync-badge .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.sync-badge.is-live {
+    color: #065f46; background: #d1fae5; border-color: #10b981;
+}
+.sync-badge.is-live .sync-dot { animation: sync-pulse 1.6s ease-in-out infinite; }
+.sync-badge.is-off { color: #92400e; background: #fef3c7; border-color: #f59e0b; }
+@keyframes sync-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+    50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }
+}
+
+/* Remote-update flash on the student board */
+.student-list-container.remote-flash { animation: board-flash 0.9s ease-out; }
+@keyframes board-flash {
+    0% { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.55); }
+    100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+/* Toast stack */
+#toast-stack {
+    position: fixed; right: 1rem; bottom: 1rem; z-index: 12000;
+    display: flex; flex-direction: column; gap: 0.5rem;
+    max-width: min(92vw, 360px); pointer-events: none;
+}
+.toast {
+    padding: 0.7rem 1rem; border-radius: 12px;
+    font-size: 0.85rem; font-weight: 600; line-height: 1.35;
+    color: #fff; background: #1e293b;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.28);
+    border-left: 5px solid #64748b;
+    opacity: 0; transform: translateY(12px);
+    transition: opacity 0.3s ease, transform 0.3s ease;
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast-success { background: #065f46; border-left-color: #34d399; }
+.toast-danger { background: #7f1d1d; border-left-color: #f87171; }
+.toast-info { background: #1e3a8a; border-left-color: #60a5fa; }
+
+/* Palette-matched scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--color-accent, #f59e0b) #f3e7d3; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: #f3e7d3; border-radius: 10px; }
+*::-webkit-scrollbar-thumb {
+    background: linear-gradient(180deg, #fbaf3b, var(--color-accent, #f59e0b));
+    border-radius: 10px; border: 2px solid #f3e7d3;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--color-accent-deep, #d97706); }

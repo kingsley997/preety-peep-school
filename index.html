@@ -202,9 +202,10 @@
             <div class="dashboard-header">
                 <div style="display: flex; align-items: center; gap: 1rem;">
                     <button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button>
-                    <div>
+                                        <div>
                         <h1 style="font-size: 1.8rem; color: var(--color-primary); margin-bottom: 0.25rem;">Good Morning, <span id="user-display-name">Admin</span></h1>
                         <p class="text-muted" id="current-date">Loading date...</p>
+                        <span class="sync-badge is-off" id="sync-badge-dashboard"><span class="sync-dot"></span> Offline — saved on this device</span>
                     </div>
                 </div>
                 <div style="display: flex; gap: 1rem;">
@@ -386,9 +387,10 @@
         <div id="class-portal-screen" style="display: none;">
             <div class="portal-header">
                 <button class="btn btn-primary" onclick="UI.goBackToDashboard()" style="padding: 0.5rem 1rem;">← Back</button>
-                <div class="portal-title">
+                                <div class="portal-title">
                     <h1 id="portal-class-name" style="font-size: 1.5rem; color: var(--color-primary); margin: 0;">Class Name</h1>
                     <p class="text-muted" id="portal-class-fee">Daily Fee: GHS 0.00</p>
+                    <span class="sync-badge is-off" id="sync-badge-portal"><span class="sync-dot"></span> Offline — saved on this device</span>
                 </div>
                 <div class="portal-stats">
                     <div class="mini-stat"><span class="mini-label">Paid</span><span class="mini-value" id="portal-paid-count">0/0</span></div>
@@ -415,7 +417,11 @@
         <div id="admin-settings-screen" style="display: none;">
             <div class="portal-header">
                 <button class="btn btn-primary" onclick="UI.goBackFromSettings()" style="padding: 0.5rem 1rem;">← Back to Dashboard</button>
-                <div class="portal-title"><h1 style="font-size: 1.5rem; color: var(--color-primary); margin: 0;">⚙️ Admin Settings</h1><p class="text-muted">Manage Fees, Staff & Reports</p></div>
+                    <div class="portal-title">
+                    <h1 style="font-size: 1.5rem; color: var(--color-primary); margin: 0;">⚙️ Admin Settings</h1>
+                    <p class="text-muted">Manage Fees, Staff & Reports</p>
+                    <span class="sync-badge is-off" id="sync-badge-settings"><span class="sync-dot"></span> Offline — saved on this device</span>
+                </div>
                 <button class="btn btn-primary" onclick="UI.logout()">Log Out</button>
             </div>
             <div class="settings-container" style="margin-bottom: 2rem;">
@@ -574,9 +580,12 @@
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
     
-    <script src="js/store.js"></script>
+        <script src="js/store.js"></script>
     <script src="js/sync.js"></script>
     <script src="js/seed.js"></script>
     <script src="js/logic.js"></script>
     <script src="js/app.js"></script>
+
+    <div id="toast-stack" aria-live="polite"></div>
+</body>
 </html>

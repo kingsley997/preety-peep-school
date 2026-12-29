@@ -31,14 +31,12 @@ const Auth = {
         Store.set('admin_user', { username, passwordHash: hashedPassword, recoveryHash: hashedRecovery, role: 'admin' });
     },
     async login(username, password, role) {
-        // SAFE cloud refresh: pull latest accounts before checking credentials (capped 2.5s)
         if (window.Sync && Sync.db && typeof Sync.forceRefresh === 'function') {
             try {
                 await Promise.race([
                     Sync.forceRefresh(),
                     new Promise(resolve => setTimeout(resolve, 2500))
                 ]);
-                console.log("✅ Cloud data refreshed before login");
             } catch (err) {
                 console.warn("⚠️ Cloud refresh skipped, using local data:", err);
             }
@@ -212,10 +210,103 @@ const UI = {
     pendingConfirmCallback: null,
     lastReportPDF: null,
     _popstateBound: false,
+    _syncConnected: false,
 
     getLocalDateStr() {
         const d = new Date();
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    },
+
+    // ==========================================
+    // SHARED FEEDING BOARD — one synced key for every device
+    // ==========================================
+    getBoard() {
+        let board = Store.get('feeding_board');
+        if (!board || !Array.isArray(board.roster)) {
+            const legacy = Store.get(`roster_${this.getLocalDateStr()}`);
+            const classes = Store.get('classes') || [];
+            const roster = Array.isArray(legacy) ? legacy : classes.map(cls => ({
+                classId: cls.id, className: cls.name, fee: cls.fee,
+                students: (cls.students || []).map(s => ({ ...s, status: 'unpaid', time: null }))
+            }));
+            board = { day: this.getLocalDateStr(), roster };
+            Store.set('feeding_board', board);
+        }
+        return board;
+    },
+
+    setBoardRoster(roster) {
+        const board = this.getBoard();
+        board.roster = roster;
+        Store.set('feeding_board', board);
+    },
+
+    reconcileBoardWithClasses() {
+        const board = this.getBoard();
+        const classes = Store.get('classes') || [];
+        let changed = board.roster.length !== classes.length;
+        const next = classes.map(cls => {
+            const prev = board.roster.find(r => r.classId === cls.id);
+            const prevStudents = prev ? prev.students : [];
+            const students = (cls.students || []).map(s => {
+                const old = prevStudents.find(p => p.id === s.id);
+                return old ? { ...s, status: old.status, time: old.time } : { ...s, status: 'unpaid', time: null };
+            });
+            if (!prev || prev.fee !== cls.fee || prev.className !== cls.name ||
+                students.length !== prevStudents.length ||
+                students.some((s, i) => !prevStudents[i] || prevStudents[i].id !== s.id)) changed = true;
+            return { classId: cls.id, className: cls.name, fee: cls.fee, students };
+        });
+        if (changed) {
+            board.roster = next;
+            Store.set('feeding_board', board);
+        }
+        return board.roster;
+    },
+
+    // ==========================================
+    // LIVE SYNC FEEDBACK
+    // ==========================================
+    onSyncStatus(connected) {
+        this._syncConnected = !!connected;
+        this.paintSyncBadges();
+    },
+
+    paintSyncBadges() {
+        const live = this._syncConnected;
+        document.querySelectorAll('.sync-badge').forEach(badge => {
+            badge.classList.toggle('is-live', live);
+            badge.classList.toggle('is-off', !live);
+            badge.innerHTML = live
+                ? '<span class="sync-dot"></span> Live sync'
+                : '<span class="sync-dot"></span> Offline — saved on this device';
+        });
+    },
+
+    toast(message, tone) {
+        let stack = document.getElementById('toast-stack');
+        if (!stack) {
+            stack = document.createElement('div');
+            stack.id = 'toast-stack';
+            document.body.appendChild(stack);
+        }
+        const el = document.createElement('div');
+        el.className = 'toast toast-' + (tone || 'info');
+        el.textContent = message;
+        stack.appendChild(el);
+        requestAnimationFrame(() => el.classList.add('show'));
+        setTimeout(() => {
+            el.classList.remove('show');
+            setTimeout(() => el.remove(), 350);
+        }, 2600);
+    },
+
+    flashPortal() {
+        const list = document.getElementById('student-list-container');
+        if (!list) return;
+        list.classList.remove('remote-flash');
+        void list.offsetWidth;
+        list.classList.add('remote-flash');
     },
 
     togglePassword(inputId, btn) {
@@ -296,6 +387,7 @@ const UI = {
             if (links[4]) links[4].classList.add('active');
         }
         this.currentScreen = moduleName === 'feeding-fee' ? 'dashboard-screen' : moduleName + '-screen';
+        this.paintSyncBadges();
     },
 
     navigateTo(screenId, pushHistory = true) {
@@ -309,6 +401,7 @@ const UI = {
             history.pushState(stateData, '', `#${screenId}`);
         }
         this.currentScreen = screenId;
+        this.paintSyncBadges();
     },
 
     handlePopState(event) {
@@ -331,7 +424,6 @@ const UI = {
     },
 
     init() {
-        // Wait for first cloud sync before choosing a screen (fixes "Create Admin" on new devices)
         if (window.Sync && !Sync.ready && !Sync.waited) {
             Sync.waited = true;
             Sync.whenReady().then(() => this.init());
@@ -341,6 +433,7 @@ const UI = {
             this._popstateBound = true;
             window.addEventListener('popstate', (e) => this.handlePopState(e));
         }
+        this._syncConnected = !!(window.Sync && Sync.connected);
         const session = Store.get('current_session');
         if (!Auth.isAdminSetup()) {
             this.navigateTo('setup-screen');
@@ -364,6 +457,7 @@ const UI = {
             this.navigateTo('login-screen');
             this.toggleForgotPasswordLink();
         }
+        this.paintSyncBadges();
     },
 
     async showRecoveryPhrase() {
@@ -394,7 +488,7 @@ const UI = {
         const username = document.getElementById('setup-username').value.trim();
         const password = document.getElementById('setup-password').value;
         await Auth.createAdmin(username, password, this.currentRecoveryPhrase);
-        alert("Admin account created! Please log in and go to Admin Settings to create a Cashier account.");
+        alert("Admin account created! Please log in and go to Admin Settings to create staff accounts.");
         location.reload();
     },
 
@@ -412,6 +506,7 @@ const UI = {
             document.getElementById('admin-settings-btn').style.display = role === 'admin' ? 'inline-flex' : 'none';
             this.navigateTo('dashboard-screen', true);
             this.renderDashboard();
+            this.toast(`Welcome, ${username} — board is live`, 'success');
         } else { errorMsg.style.display = 'block'; }
     },
 
@@ -483,27 +578,27 @@ const UI = {
     },
 
     // ==========================================
-    // FEEDING FEE DASHBOARD (cloud-reconciled board)
+    // FEEDING FEE DASHBOARD
     // ==========================================
     renderDashboard() {
         const today = new Date();
-        const dateStr = this.getLocalDateStr();
+        const board = this.getBoard();
         const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
-        document.getElementById('current-date').textContent = today.toLocaleDateString('en-GB', options);
-        const roster = this.syncRosterWithClasses();
+        document.getElementById('current-date').textContent = `Board day: ${board.day} · ${today.toLocaleDateString('en-GB', options)}`;
+        const roster = board.roster;
         let totalExpected = 0, totalCollected = 0, totalStudents = 0;
         const gridContainer = document.getElementById('class-grid-container');
         let gridHtml = '';
         roster.forEach(cls => {
-            let classExpected = 0, classCollected = 0, paidCount = 0, absentCount = 0, notPayingCount = 0;
+            let classCollected = 0, paidCount = 0, absentCount = 0, notPayingCount = 0;
             cls.students.forEach(student => {
                 if (student.status === 'absent') absentCount++;
                 if (student.status === 'exempt') notPayingCount++;
                 if (student.status === 'paid') { classCollected += cls.fee; paidCount++; }
             });
             totalStudents += cls.students.length;
-            let billableStudents = cls.students.length - absentCount - notPayingCount;
-            classExpected = billableStudents * cls.fee;
+            const billableStudents = cls.students.length - absentCount - notPayingCount;
+            const classExpected = billableStudents * cls.fee;
             totalExpected += classExpected;
             totalCollected += classCollected;
             const percentage = classExpected > 0 ? Math.round((classCollected / classExpected) * 100) : 0;
@@ -532,6 +627,7 @@ const UI = {
         document.getElementById('stat-expected').textContent = `GHS ${(totalExpected / 100).toFixed(2)}`;
         document.getElementById('stat-collected').textContent = `GHS ${(totalCollected / 100).toFixed(2)}`;
         document.getElementById('stat-outstanding').textContent = `GHS ${(totalOutstanding / 100).toFixed(2)}`;
+        this.paintSyncBadges();
     },
 
     openClassPortal(classId) {
@@ -549,7 +645,7 @@ const UI = {
 
     renderClassPortal(classId, filterQuery = '') {
         this.currentClassId = classId;
-        const roster = this.syncRosterWithClasses();
+        const roster = this.getBoard().roster;
         const cls = roster.find(c => c.classId === classId);
         if (!cls) return;
         document.getElementById('portal-class-name').textContent = cls.className;
@@ -588,7 +684,7 @@ const UI = {
                     actionHTML = `<button class="btn-icon btn-undo" onclick="UI.resetStatus('${classId}', '${student.id}')" title="Reset to Unpaid">↩️</button>`;
                 }
                 htmlContent += `
-                    <div class="student-row">
+                    <div class="student-row" data-student-id="${student.id}">
                         <div class="student-info"><span class="student-name">${esc(student.name)}</span>${badgeHTML}</div>
                         <div class="student-actions">${actionHTML}
                             <button class="btn-icon" onclick="UI.deleteStudentPermanently('${classId}', '${student.id}')" title="Delete Permanently from All Portals" style="color: #dc2626;">🗑️</button>
@@ -599,6 +695,7 @@ const UI = {
         container.innerHTML = htmlContent;
         document.getElementById('portal-paid-count').textContent = `${paidCount} / ${cls.students.length - absentCount - notPayingCount}`;
         document.getElementById('portal-collected-total').textContent = `GHS ${(collectedTotal / 100).toFixed(2)}`;
+        this.paintSyncBadges();
     },
 
     filterStudents() {
@@ -607,20 +704,20 @@ const UI = {
     },
 
     updateStudentStatus(classId, studentId, status) {
-        const dateStr = this.getLocalDateStr();
-        const roster = Store.get(`roster_${dateStr}`);
-        if (!roster) return;
-        const cls = roster.find(c => c.classId === classId);
+        const board = this.getBoard();
+        const cls = board.roster.find(c => c.classId === classId);
         if (!cls) return;
         const student = cls.students.find(s => s.id === studentId);
-        if (student) {
-            student.status = status;
-            if (status === 'paid') student.time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-            else student.time = null;
-            Store.set(`roster_${dateStr}`, roster);
-            const currentQuery = document.getElementById('student-search').value;
-            this.renderClassPortal(classId, currentQuery);
-        }
+        if (!student) return;
+        student.status = status;
+        student.time = status === 'paid'
+            ? new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+            : null;
+        this.setBoardRoster(board.roster);
+        const currentQuery = document.getElementById('student-search') ? document.getElementById('student-search').value : '';
+        this.renderClassPortal(classId, currentQuery);
+        const label = status === 'paid' ? 'Payment recorded' : status === 'absent' ? 'Marked absent' : status === 'exempt' ? 'Marked not paying' : 'Reset to unpaid';
+        this.toast(`${label}: ${student.name}`, status === 'paid' ? 'success' : 'info');
     },
 
     collectFee(classId, studentId) { this.updateStudentStatus(classId, studentId, 'paid'); },
@@ -630,25 +727,22 @@ const UI = {
     resetStatus(classId, studentId) { this.showConfirm("Reset this student to Unpaid?", () => { this.updateStudentStatus(classId, studentId, 'unpaid'); }); },
 
     deleteStudentPermanently(classId, studentId) {
-        this.showConfirm("⚠️ PERMANENTLY DELETE this student?\n\nThey will be instantly removed from the Feeding Fee, Toiletries, School Fees, and Assessment portals.", () => {
+        this.showConfirm("⚠️ PERMANENTLY DELETE this student?\n\nThey will be instantly removed from the Feeding Fee, Toiletries, School Fees, and Assessment portals on every device.", () => {
             const classes = Store.get('classes') || [];
             const masterCls = classes.find(c => c.id === classId);
             if (masterCls) {
                 masterCls.students = masterCls.students.filter(s => s.id !== studentId);
                 Store.set('classes', classes);
             }
-            const dateStr = this.getLocalDateStr();
-            const roster = Store.get(`roster_${dateStr}`);
-            if (roster) {
-                const rosterCls = roster.find(c => c.classId === classId);
-                if (rosterCls) {
-                    rosterCls.students = rosterCls.students.filter(s => s.id !== studentId);
-                    Store.set(`roster_${dateStr}`, roster);
-                }
+            const board = this.getBoard();
+            const rosterCls = board.roster.find(c => c.classId === classId);
+            if (rosterCls) {
+                rosterCls.students = rosterCls.students.filter(s => s.id !== studentId);
+                this.setBoardRoster(board.roster);
             }
             const searchVal = document.getElementById('student-search') ? document.getElementById('student-search').value : '';
             this.renderClassPortal(classId, searchVal);
-            alert("✅ Student permanently removed from all active portals.");
+            this.toast('Student removed on every device', 'danger');
         });
     },
 
@@ -658,23 +752,17 @@ const UI = {
         const name = nameInput.value.trim();
         const gender = genderInput ? genderInput.value : 'boy';
         if (!name) return alert("Please enter a student name.");
-        const dateStr = this.getLocalDateStr();
-        let roster = Store.get(`roster_${dateStr}`);
-        if (!roster) roster = this.syncRosterWithClasses();
-        const cls = roster.find(c => c.classId === this.currentClassId);
+        const board = this.getBoard();
+        const cls = board.roster.find(c => c.classId === this.currentClassId);
         if (!cls) return alert("Class not found. Please go back and open the class again.");
         const masterClasses = Store.get('classes') || [];
         const masterClass = masterClasses.find(c => c.id === this.currentClassId);
         const newStudent = {
-            id: `student_${Date.now()}`,
-            name: name,
-            gender: gender,
-            fee: cls.fee,
-            status: 'unpaid',
-            time: null
+            id: `student_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            name, gender, fee: cls.fee, status: 'unpaid', time: null
         };
         cls.students.push(newStudent);
-        Store.set(`roster_${dateStr}`, roster);
+        this.setBoardRoster(board.roster);
         if (masterClass) {
             masterClass.students.push({ id: newStudent.id, name: newStudent.name, gender: newStudent.gender, fee: newStudent.fee });
             Store.set('classes', masterClasses);
@@ -682,6 +770,7 @@ const UI = {
         nameInput.value = '';
         document.getElementById('student-search').value = '';
         this.renderClassPortal(this.currentClassId, '');
+        this.toast(`${name} added — visible on every device`, 'success');
     },
 
     openAdminSettings() {
@@ -696,6 +785,7 @@ const UI = {
         if (links[4]) links[4].classList.add('active');
         this.currentScreen = 'admin-settings-screen';
         history.pushState({ screen: 'admin-settings-screen' }, '', '#admin-settings-screen');
+        this.paintSyncBadges();
     },
 
     goBackFromSettings() {
@@ -733,9 +823,8 @@ const UI = {
         if (password.length < 4) return alert("Password must be at least 4 characters.");
         const hashedPassword = await Auth.hashString(password);
         Store.set('cashier_user', { username, passwordHash: hashedPassword, role: 'cashier' });
-        alert(`✅ Cashier account saved!\n\nUsername: ${username}\n\nThis account is now active on every device connected to your school system.`);
+        this.toast(`Cashier "${username}" active on every device`, 'success');
         document.getElementById('cashier-password').value = '';
-        history.back();
     },
 
     async saveUserAccount() {
@@ -752,7 +841,7 @@ const UI = {
         document.getElementById('user-username').value = '';
         document.getElementById('user-password').value = '';
         this.renderUsersList();
-        alert(`✅ Access created for ${username} (${role}). It now works on every device.`);
+        this.toast(`Access created for ${username} (${role})`, 'success');
     },
 
     renderUsersList() {
@@ -782,6 +871,7 @@ const UI = {
         users[i].disabled = !users[i].disabled;
         Store.set('users', users);
         this.renderUsersList();
+        this.toast(users[i].disabled ? 'Access disabled everywhere' : 'Access re-enabled', 'info');
     },
 
     deleteUser(i) {
@@ -790,6 +880,7 @@ const UI = {
             users.splice(i, 1);
             Store.set('users', users);
             this.renderUsersList();
+            this.toast('Access removed on every device', 'danger');
         });
     },
 
@@ -811,9 +902,9 @@ const UI = {
     },
 
     _doPushAll() {
-        this.showConfirm("Upload ALL local data to the cloud?\n\nThis will push your classes, students, users, and settings so they work on every device.", () => {
+        this.showConfirm("Upload ALL local data to the cloud?\n\nThis will push your classes, students, board, users and settings so they work on every device.", () => {
             const keysToSync = [
-                'classes', 'admin_user', 'cashier_user', 'users',
+                'classes', 'feeding_board', 'admin_user', 'cashier_user', 'users',
                 'school_fee_types', 'student_fee_payments',
                 'assessment_subjects', 'assessment_scores',
                 'toiletries_required', 'toiletries_checklist',
@@ -824,10 +915,7 @@ const UI = {
                 const value = Store.get(key);
                 if (value !== null && value !== undefined) { Sync.push(key, value); pushedCount++; }
             });
-            const dateStr = this.getLocalDateStr();
-            const roster = Store.get(`roster_${dateStr}`);
-            if (roster) { Sync.push(`roster_${dateStr}`, roster); pushedCount++; }
-            alert(`✅ Successfully pushed ${pushedCount} data items to the cloud!\n\nAll devices will now see your students, classes, and staff accounts.`);
+            this.toast(`Pushed ${pushedCount} data sets to the cloud`, 'success');
         });
     },
 
@@ -836,8 +924,8 @@ const UI = {
             return alert("⚠️ Sync is not connected to the cloud yet. Please wait a few seconds and try again.");
         }
         Sync.forceRefresh().then(() => {
-            this.syncRosterWithClasses();
-            alert("✅ Successfully downloaded the latest data from the cloud!\n\nAll cashier accounts, students and settings are now up to date on this device.");
+            this.reconcileBoardWithClasses();
+            this.toast('Latest cloud data downloaded', 'success');
             if (this.currentScreen === 'admin-settings-screen') { this.renderAdminSettings(); this.renderReportsList(); }
             else if (this.currentScreen === 'dashboard-screen') { this.renderDashboard(); }
             else if (this.currentScreen === 'class-portal-screen') {
@@ -857,60 +945,23 @@ const UI = {
             this.toggleForgotPasswordLink();
             return;
         }
-        // Master class list changed on another device → reconcile today's board
-        if (key === 'classes') this.syncRosterWithClasses();
+        if (key === 'classes') this.reconcileBoardWithClasses();
         try {
             if (this.currentScreen === 'dashboard-screen') {
                 this.renderDashboard();
             } else if (this.currentScreen === 'class-portal-screen') {
                 const q = document.getElementById('student-search');
                 this.renderClassPortal(this.currentClassId, q ? q.value : '');
+                if (key === 'feeding_board') this.flashPortal();
             } else if (this.currentScreen === 'admin-settings-screen') {
                 this.renderAdminSettings();
                 this.renderReportsList();
+            } else if (this.currentScreen === 'toiletries-screen') {
+                this.renderToiletriesChecklist();
             }
         } catch (e) {
             console.warn('Remote UI refresh skipped:', e);
         }
-    },
-
-    // ==========================================
-    // SINGLE SOURCE OF TRUTH: synced classes → daily roster
-    // ==========================================
-    syncRosterWithClasses() {
-        const dateStr = this.getLocalDateStr();
-        const classes = Store.get('classes') || [];
-        const existing = Store.get(`roster_${dateStr}`);
-        const stamp = (k) => {
-            if (!window.Sync) return 0;
-            return Math.max(Sync.lastPush[k] || 0, Sync.lastRemote[k] || 0);
-        };
-        if (!existing) {
-            const fresh = classes.map(cls => ({
-                classId: cls.id, className: cls.name, fee: cls.fee,
-                students: (cls.students || []).map(s => ({ ...s, status: 'unpaid', time: null }))
-            }));
-            Store.set(`roster_${dateStr}`, fresh);
-            return fresh;
-        }
-        // If the cloud roster is fresher than our class list, trust the roster
-        // (prevents a stale local class list from overwriting newer cloud payments)
-        if (stamp(`roster_${dateStr}`) > stamp('classes')) return existing;
-        let changed = existing.length !== classes.length;
-        const next = classes.map(cls => {
-            const prev = existing.find(r => r.classId === cls.id);
-            const prevStudents = prev ? prev.students : [];
-            const students = (cls.students || []).map(s => {
-                const old = prevStudents.find(p => p.id === s.id);
-                return old ? { ...s, status: old.status, time: old.time } : { ...s, status: 'unpaid', time: null };
-            });
-            if (!prev || prev.fee !== cls.fee || prev.className !== cls.name ||
-                students.length !== prevStudents.length ||
-                students.some((s, i) => !prevStudents[i] || prevStudents[i].id !== s.id)) changed = true;
-            return { classId: cls.id, className: cls.name, fee: cls.fee, students };
-        });
-        if (changed) { Store.set(`roster_${dateStr}`, next); return next; }
-        return existing;
     },
 
     clearAllStudentLists() {
@@ -918,14 +969,11 @@ const UI = {
             const classes = Store.get('classes') || [];
             classes.forEach(cls => { cls.students = []; });
             Store.set('classes', classes);
-            const dateStr = this.getLocalDateStr();
-            const roster = Store.get(`roster_${dateStr}`);
-            if (roster) {
-                roster.forEach(cls => { cls.students = []; });
-                Store.set(`roster_${dateStr}`, roster);
-            }
+            const board = this.getBoard();
+            board.roster.forEach(cls => { cls.students = []; });
+            this.setBoardRoster(board.roster);
             this.renderAdminSettings();
-            alert("✅ All class lists are now empty on every device.\n\nOpen any class portal and use '+ Add Student' to build your own list.");
+            this.toast('All class lists emptied on every device', 'danger');
         });
     },
 
@@ -943,48 +991,55 @@ const UI = {
         });
         if (updated) {
             Store.set('classes', classes);
-            this.syncRosterWithClasses();
-            alert("✅ Fees updated successfully!");
-            history.back();
-        } else { alert("No changes were made."); }
+            const board = this.getBoard();
+            board.roster.forEach(cls => {
+                const master = classes.find(m => m.id === cls.classId);
+                if (master) cls.fee = master.fee;
+            });
+            this.setBoardRoster(board.roster);
+            this.toast('Fees updated on every device', 'success');
+        } else { this.toast('No fee changes were made', 'info'); }
     },
 
     finishDayAndSave() {
-        this.showConfirm("Are you sure you want to FINISH the day? This will save a report and reset the board for tomorrow.", () => {
+        this.showConfirm("Are you sure you want to FINISH the day? This saves a report and resets the board for the new day on every device.", () => {
             try {
                 const now = new Date();
-                const dateStr = this.getLocalDateStr();
+                const board = this.getBoard();
                 const timeStr = now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-                const roster = Store.get(`roster_${dateStr}`);
-                if (!roster) return alert("No data to save for today.");
+                const roster = board.roster;
+                if (!roster.length) return alert("No data to save for today.");
                 let totalExpected = 0, totalCollected = 0, totalPresent = 0, totalPaidStudents = 0, totalAbsent = 0, totalNotPaying = 0;
-                let classSummaries = [];
+                const classSummaries = [];
                 roster.forEach(cls => {
-                    let classExp = 0, classColl = 0, present = 0, paid = 0, absent = 0, notPaying = 0;
+                    let classColl = 0, present = 0, paid = 0, absent = 0, notPaying = 0;
                     cls.students.forEach(s => {
                         if (s.status === 'absent') { absent++; totalAbsent++; } else { present++; }
                         if (s.status === 'exempt') { notPaying++; totalNotPaying++; }
                         if (s.status === 'paid') { paid++; classColl += cls.fee; totalPaidStudents++; }
-                        if (s.status !== 'absent' && s.status !== 'exempt') { classExp += cls.fee; totalExpected += cls.fee; }
+                        if (s.status !== 'absent' && s.status !== 'exempt') { totalExpected += cls.fee; }
                     });
                     totalCollected += classColl; totalPresent += present;
                     classSummaries.push(`${cls.className}: ${paid} Paid | ${absent} Absent | ${notPaying} Free`);
                 });
                 const report = {
-                    id: Date.now(), date: dateStr, timeFinished: timeStr,
+                    id: Date.now(), date: board.day, timeFinished: timeStr,
                     officer: this.currentSession ? this.currentSession.username : 'Unknown',
                     totalExpected, totalCollected, totalOutstanding: totalExpected - totalCollected,
                     totalPresent, totalPaidStudents, totalAbsent, totalNotPaying, classDetails: classSummaries
                 };
-                let reports = Store.get('daily_reports') || [];
+                const reports = Store.get('daily_reports') || [];
                 reports.unshift(report);
                 Store.set('daily_reports', reports);
-                const resetRoster = roster.map(cls => ({ ...cls, students: cls.students.map(s => ({ ...s, status: 'unpaid', time: null })) }));
-                Store.set(`roster_${dateStr}`, resetRoster);
+                board.roster = roster.map(cls => ({ ...cls, students: cls.students.map(s => ({ ...s, status: 'unpaid', time: null })) }));
+                board.day = this.getLocalDateStr();
+                Store.set('feeding_board', board);
                 const summary = `MOUNT ZION ROYAL COMPLEX - DAILY FEEDING SUMMARY\n----------------------------------\nDate: ${report.date} | Time: ${report.timeFinished}\nOfficer: ${report.officer}\n\nFINANCIAL BREAKDOWN:\nTotal Expected: GHS ${(report.totalExpected / 100).toFixed(2)}\nTotal Collected: GHS ${(report.totalCollected / 100).toFixed(2)}\nTotal Outstanding: GHS ${(report.totalOutstanding / 100).toFixed(2)}\n\nATTENDANCE & STATUS:\nStudents Present: ${report.totalPresent}\nStudents Absent: ${report.totalAbsent}\nStudents Not Paying: ${report.totalNotPaying}\nStudents Who Paid: ${report.totalPaidStudents}\n\nCLASS BREAKDOWN:\n${report.classDetails.join('\n')}\n----------------------------------\nGenerated by Alpha Tech System`.trim();
                 this.currentReportText = summary;
                 document.getElementById('report-content').textContent = summary;
                 document.getElementById('report-modal').style.display = 'flex';
+                this.renderClassPortal(this.currentClassId, '');
+                this.toast('Day saved — board reset on every device', 'success');
             } catch (error) {
                 console.error("Error finishing day:", error);
                 alert("An unexpected error occurred. Please try again.");
@@ -1028,7 +1083,7 @@ const UI = {
         document.body.appendChild(textArea); textArea.focus(); textArea.select();
         try {
             const successful = document.execCommand('copy');
-            if (successful) alert("✅ Summary copied! You can now paste it into WhatsApp.");
+            if (successful) this.toast('Summary copied — paste into WhatsApp', 'success');
             else alert("⚠️ Copy failed. Please select the text manually and copy.");
         } catch (err) { alert("⚠️ Your browser doesn't support auto-copy. Please select the text manually."); }
         document.body.removeChild(textArea);
@@ -1042,7 +1097,7 @@ const UI = {
         a.href = url; a.download = `MountZion_Summary_${dateStr}.txt`;
         document.body.appendChild(a); a.click();
         window.URL.revokeObjectURL(url); document.body.removeChild(a);
-        alert("✅ Report downloaded to your device!");
+        this.toast('Report downloaded', 'success');
     },
 
     switchToiletriesTab(tabName) {
@@ -1093,11 +1148,12 @@ const UI = {
         const unit = document.getElementById('toiletry-unit').value.trim();
         const requiredQty = parseInt(document.getElementById('toiletry-required').value) || 1;
         if (!name || !unit) return alert("Please enter item name and unit.");
-        let required = Store.get('toiletries_required') || [];
+        const required = Store.get('toiletries_required') || [];
         required.push({ id: 'item_' + Date.now(), name, unit, requiredQty });
         Store.set('toiletries_required', required);
         this.closeToiletryModal();
         this.renderRequiredItems();
+        this.toast('Required item added', 'success');
     },
 
     deleteToiletryItem(itemId) {
@@ -1106,6 +1162,7 @@ const UI = {
             required = required.filter(i => i.id !== itemId);
             Store.set('toiletries_required', required);
             this.renderRequiredItems();
+            this.toast('Required item removed', 'danger');
         });
     },
 
@@ -1139,8 +1196,8 @@ const UI = {
             if (searchContainer) searchContainer.style.display = 'none';
             return;
         }
-        const roster = this.syncRosterWithClasses();
-        const cls = roster.find(c => c.classId === classId);
+        const board = this.getBoard();
+        const cls = board.roster.find(c => c.classId === classId);
         if (!cls || cls.students.length === 0) {
             listContainer.innerHTML = '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">No students in this class today.</div>';
             listContainer.style.display = 'block';
@@ -1148,23 +1205,20 @@ const UI = {
             if (searchContainer) searchContainer.style.display = 'none';
             return;
         }
-        const dateStr = this.getLocalDateStr();
         const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name));
         const existingRecords = Store.get('toiletries_checklist') || [];
-        const todayRecord = existingRecords.find(rec => rec.date === dateStr && rec.classId === classId);
+        const todayRecord = existingRecords.find(rec => rec.date === board.day && rec.classId === classId);
         let html = '';
         sortedStudents.forEach(student => {
             let itemsHtml = '';
             const safeStudentNameAttr = student.name.toLowerCase().replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-            const safeDisplayName = esc(student.name);
             required.forEach(item => {
                 let isSelected = false;
                 if (todayRecord) {
                     const savedStudent = todayRecord.students.find(s => s.id === student.id);
                     if (savedStudent && savedStudent.items.includes(item.id)) isSelected = true;
                 }
-                const selectedClass = isSelected ? 'selected' : '';
-                itemsHtml += `<button class="item-toggle ${selectedClass}" onclick="UI.toggleToiletryItem(this, '${student.id}', '${item.id}')" data-student="${student.id}" data-item="${item.id}">${esc(item.name)}</button>`;
+                itemsHtml += `<button class="item-toggle ${isSelected ? 'selected' : ''}" onclick="UI.toggleToiletryItem(this, '${student.id}', '${item.id}')" data-student="${student.id}" data-item="${item.id}">${esc(item.name)}</button>`;
             });
             let statusBadge = '';
             if (todayRecord) {
@@ -1176,7 +1230,7 @@ const UI = {
                 }
             }
             html += `<div class="checklist-row" data-student-name="${safeStudentNameAttr}">
-                <span class="checklist-student">${safeDisplayName} ${statusBadge}</span>
+                <span class="checklist-student">${esc(student.name)} ${statusBadge}</span>
                 <div class="checklist-items">${itemsHtml}</div>
             </div>`;
         });
@@ -1195,14 +1249,13 @@ const UI = {
         });
     },
 
-    toggleToiletryItem(btn, studentId, itemId) { btn.classList.toggle('selected'); },
+    toggleToiletryItem(btn) { btn.classList.toggle('selected'); },
 
     saveToiletriesChecklist() {
         const classId = document.getElementById('toiletry-checklist-class').value;
         if (!classId) return;
-        const dateStr = this.getLocalDateStr();
-        const roster = Store.get(`roster_${dateStr}`);
-        const cls = roster ? roster.find(c => c.classId === classId) : null;
+        const board = this.getBoard();
+        const cls = board.roster.find(c => c.classId === classId);
         if (!cls) return alert("No roster found for this class today.");
         const studentRecords = [];
         let totalCheckedCount = 0;
@@ -1222,13 +1275,14 @@ const UI = {
 
     _saveChecklistRecord(classId, studentRecords) {
         const records = Store.get('toiletries_checklist') || [];
-        const dateStr = this.getLocalDateStr();
+        const board = this.getBoard();
         const timeStr = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-        const className = document.getElementById('toiletry-checklist-class').options[document.getElementById('toiletry-checklist-class').selectedIndex].text;
-        const filteredRecords = records.filter(rec => !(rec.date === dateStr && rec.classId === classId));
-        filteredRecords.unshift({ id: Date.now(), date: dateStr, time: timeStr, classId: classId, className: className, students: studentRecords });
+        const select = document.getElementById('toiletry-checklist-class');
+        const className = select.options[select.selectedIndex].text;
+        const filteredRecords = records.filter(rec => !(rec.date === board.day && rec.classId === classId));
+        filteredRecords.unshift({ id: Date.now(), date: board.day, time: timeStr, classId, className, students: studentRecords });
         Store.set('toiletries_checklist', filteredRecords);
-        alert("✅ Checklist saved successfully!");
+        this.toast('Checklist saved on every device', 'success');
         this.switchToiletriesTab('compliance');
     },
 
@@ -1309,7 +1363,7 @@ const UI = {
         document.body.appendChild(textArea); textArea.focus(); textArea.select();
         try {
             const successful = document.execCommand('copy');
-            if (successful) alert("✅ Missing list copied! Paste it into WhatsApp to send to parents.");
+            if (successful) this.toast('Missing list copied — paste into WhatsApp', 'success');
             else alert("⚠️ Copy failed. Please select the text manually.");
         } catch (err) { alert("⚠️ Your browser doesn't support auto-copy."); }
         document.body.removeChild(textArea);
@@ -1379,7 +1433,7 @@ const UI = {
         if (!name) return alert("Please enter a fee name.");
         if (isNaN(amountGhs) || amountGhs < 0) return alert("Please enter a valid amount.");
         const amountPesewas = Math.round(amountGhs * 100);
-        let feeTypes = Store.get('school_fee_types') || [];
+        const feeTypes = Store.get('school_fee_types') || [];
         if (editId) {
             const index = feeTypes.findIndex(f => f.id === editId);
             if (index !== -1) { feeTypes[index].name = name; feeTypes[index].amount = amountPesewas; }
@@ -1389,6 +1443,7 @@ const UI = {
         Store.set('school_fee_types', feeTypes);
         this.closeFeeTypeModal();
         this.renderFeeTypesSetup();
+        this.toast('Fee type saved on every device', 'success');
     },
 
     deleteFeeType(feeId) {
@@ -1397,6 +1452,7 @@ const UI = {
             feeTypes = feeTypes.filter(f => f.id !== feeId);
             Store.set('school_fee_types', feeTypes);
             this.renderFeeTypesSetup();
+            this.toast('Fee type deleted', 'danger');
         });
     },
 
@@ -1469,11 +1525,10 @@ const UI = {
         let totalExpected = 0, totalPaid = 0;
         feeTypes.forEach(fee => {
             totalExpected += fee.amount;
-            const studentPayments = payments.filter(p => p.studentId === student.id && p.feeId === fee.id);
-            studentPayments.forEach(p => { totalPaid += p.amount; });
+            payments.filter(p => p.studentId === student.id && p.feeId === fee.id).forEach(p => { totalPaid += p.amount; });
         });
         const totalOutstanding = totalExpected - totalPaid;
-        let html = `
+        const html = `
             <div class="payment-student-card">
                 <div class="payment-student-header">
                     <div>
@@ -1510,8 +1565,7 @@ const UI = {
         const payments = Store.get('student_fee_payments') || [];
         let feesHtml = '', totalOutstanding = 0;
         feeTypes.forEach(fee => {
-            const studentPayments = payments.filter(p => p.studentId === studentId && p.feeId === fee.id);
-            const totalPaidForFee = studentPayments.reduce((sum, p) => sum + p.amount, 0);
+            const totalPaidForFee = payments.filter(p => p.studentId === studentId && p.feeId === fee.id).reduce((sum, p) => sum + p.amount, 0);
             const outstanding = Math.max(0, fee.amount - totalPaidForFee);
             totalOutstanding += outstanding;
             if (outstanding > 0) {
@@ -1564,9 +1618,8 @@ const UI = {
         const isFull = document.getElementById('pay-full-balance').checked;
         const amountInput = document.getElementById('payment-amount-input');
         if (isFull) {
-            const checkboxes = document.querySelectorAll('.fee-checkbox-input:checked');
             let selectedOutstanding = 0;
-            checkboxes.forEach(cb => { selectedOutstanding += parseInt(cb.dataset.amount); });
+            document.querySelectorAll('.fee-checkbox-input:checked').forEach(cb => { selectedOutstanding += parseInt(cb.dataset.amount); });
             amountInput.value = (selectedOutstanding / 100).toFixed(2);
             amountInput.readOnly = true;
         } else {
@@ -1577,9 +1630,8 @@ const UI = {
 
     updatePaymentAmount(studentId) {
         if (document.getElementById('pay-full-balance').checked) {
-            const checkboxes = document.querySelectorAll('.fee-checkbox-input:checked');
             let selectedOutstanding = 0;
-            checkboxes.forEach(cb => { selectedOutstanding += parseInt(cb.dataset.amount); });
+            document.querySelectorAll('.fee-checkbox-input:checked').forEach(cb => { selectedOutstanding += parseInt(cb.dataset.amount); });
             document.getElementById('payment-amount-input').value = (selectedOutstanding / 100).toFixed(2);
         }
     },
@@ -1603,15 +1655,14 @@ const UI = {
             const feeId = cb.value;
             const fee = feeTypes.find(f => f.id === feeId);
             if (!fee) return;
-            const studentPayments = payments.filter(p => p.studentId === studentId && p.feeId === feeId);
-            const totalPaidForFee = studentPayments.reduce((sum, p) => sum + p.amount, 0);
+            const totalPaidForFee = payments.filter(p => p.studentId === studentId && p.feeId === feeId).reduce((sum, p) => sum + p.amount, 0);
             const outstanding = Math.max(0, fee.amount - totalPaidForFee);
             if (outstanding > 0 && remainingAmount > 0) {
                 const amountToPay = Math.min(remainingAmount, outstanding);
                 payments.push({
                     id: 'pay_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9),
-                    studentId: studentId, feeId: feeId, amount: amountToPay,
-                    date: dateStr, time: timeStr, method: method, note: note,
+                    studentId, feeId, amount: amountToPay,
+                    date: dateStr, time: timeStr, method, note,
                     officer: this.currentSession ? this.currentSession.username : 'Unknown'
                 });
                 remainingAmount -= amountToPay;
@@ -1623,6 +1674,7 @@ const UI = {
         this.closeRecordPaymentModal();
         this.showPaymentReceipt(studentId, classId, Math.round(amountGhs * 100) - remainingAmount, paymentDetails, method, note, dateStr, timeStr);
         this.initializePaymentView();
+        this.toast('Payment recorded on every device', 'success');
     },
 
     showPaymentReceipt(studentId, classId, totalAmountPesewas, paymentDetails, method, note, dateStr, timeStr) {
@@ -1717,8 +1769,7 @@ const UI = {
             let feeBreakdownHtml = '';
             feeTypes.forEach(fee => {
                 totalExpected += fee.amount;
-                const studentPayments = payments.filter(p => p.studentId === student.id && p.feeId === fee.id);
-                const paidForFee = studentPayments.reduce((sum, p) => sum + p.amount, 0);
+                const paidForFee = payments.filter(p => p.studentId === student.id && p.feeId === fee.id).reduce((sum, p) => sum + p.amount, 0);
                 const outstanding = Math.max(0, fee.amount - paidForFee);
                 totalPaid += paidForFee;
                 totalOutstanding += outstanding;
@@ -1758,8 +1809,7 @@ const UI = {
 
     filterLedgerStudents() {
         const query = document.getElementById('ledger-student-search').value.trim().toLowerCase();
-        const rows = document.querySelectorAll('.ledger-student-row');
-        rows.forEach(row => {
+        document.querySelectorAll('.ledger-student-row').forEach(row => {
             const name = row.getAttribute('data-student-name');
             row.style.display = (name && name.includes(query)) ? 'block' : 'none';
         });
@@ -1779,8 +1829,7 @@ const UI = {
             (cls.students || []).forEach(student => {
                 feeTypes.forEach(fee => {
                     totalExpected += fee.amount;
-                    const studentPayments = payments.filter(p => p.studentId === student.id && p.feeId === fee.id);
-                    studentPayments.forEach(p => { totalCollected += p.amount; });
+                    payments.filter(p => p.studentId === student.id && p.feeId === fee.id).forEach(p => { totalCollected += p.amount; });
                 });
             });
         });
@@ -1805,8 +1854,7 @@ const UI = {
             let studentExpected = 0, studentPaid = 0;
             feeTypes.forEach(fee => {
                 studentExpected += fee.amount;
-                const studentPayments = payments.filter(p => p.studentId === student.id && p.feeId === fee.id);
-                studentPayments.forEach(p => { studentPaid += p.amount; });
+                payments.filter(p => p.studentId === student.id && p.feeId === fee.id).forEach(p => { studentPaid += p.amount; });
             });
             return { ...student, expected: studentExpected, paid: studentPaid, outstanding: studentExpected - studentPaid };
         }).filter(s => s.outstanding > 0).sort((a, b) => a.name.localeCompare(b.name));
@@ -1901,7 +1949,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-        let subjects = Store.get('assessment_subjects') || [];
+        const subjects = Store.get('assessment_subjects') || [];
         const sbaComponents = [
             { name: 'Class Test 1', maxScore: 20 },
             { name: 'Group Work', maxScore: 10 },
@@ -1918,6 +1966,7 @@ const UI = {
         Store.set('assessment_subjects', subjects);
         this.closeSubjectModal();
         this.renderAssessmentSubjects();
+        this.toast('Subject saved on every device', 'success');
     },
 
     deleteSubject(subjectId) {
@@ -1926,6 +1975,7 @@ const UI = {
             subjects = subjects.filter(s => s.id !== subjectId);
             Store.set('assessment_subjects', subjects);
             this.renderAssessmentSubjects();
+            this.toast('Subject deleted', 'danger');
         });
     },
 
@@ -1947,8 +1997,9 @@ const UI = {
         document.getElementById('assess-cumulative-record-container').style.display = 'none';
         if (!classId) return;
         const subjects = Store.get('assessment_subjects') || [];
-        const classSubjects = subjects.filter(s => s.classId === classId);
-        classSubjects.forEach(subj => { subjectSelect.innerHTML += `<option value="${subj.id}">${esc(subj.name)}</option>`; });
+        subjects.filter(s => s.classId === classId).forEach(subj => {
+            subjectSelect.innerHTML += `<option value="${subj.id}">${esc(subj.name)}</option>`;
+        });
     },
 
     onAssessSubjectChange() {
@@ -2032,7 +2083,7 @@ const UI = {
             if (!studentScores[studentId]) studentScores[studentId] = { ct1: 0, gw: 0, ct2: 0, pw: 0, exam: 0 };
             studentScores[studentId][comp] = val;
         });
-        let studentOverallScores = [];
+        const studentOverallScores = [];
         for (const [studentId, scores] of Object.entries(studentScores)) {
             const totalSBA = scores.ct1 + scores.gw + scores.ct2 + scores.pw;
             const sba50 = (totalSBA / 60) * 50;
@@ -2047,7 +2098,7 @@ const UI = {
         studentOverallScores.sort((a, b) => b.overall - a.overall);
         let currentRank = 1;
         for (let i = 0; i < studentOverallScores.length; i++) {
-            if (i > 0 && studentOverallScores[i].overall < studentOverallScores[i-1].overall) currentRank = i + 1;
+            if (i > 0 && studentOverallScores[i].overall < studentOverallScores[i - 1].overall) currentRank = i + 1;
             const suffix = currentRank === 1 ? 'st' : currentRank === 2 ? 'nd' : currentRank === 3 ? 'rd' : 'th';
             document.getElementById(`cell-position-${studentOverallScores[i].studentId}`).textContent = `${currentRank}${suffix}`;
         }
@@ -2072,7 +2123,7 @@ const UI = {
             }
         });
         Store.set('assessment_scores', filteredScores);
-        alert(`✅ Saved ${savedCount} score entries successfully!`);
+        this.toast(`Saved ${savedCount} score entries on every device`, 'success');
     },
 
     initializeReportCards() {
@@ -2098,8 +2149,9 @@ const UI = {
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-        const sortedStudents = [...(cls.students || [])].sort((a, b) => a.name.localeCompare(b.name));
-        sortedStudents.forEach(student => { studentSelect.innerHTML += `<option value="${student.id}">${esc(student.name)}</option>`; });
+        [...(cls.students || [])].sort((a, b) => a.name.localeCompare(b.name)).forEach(student => {
+            studentSelect.innerHTML += `<option value="${student.id}">${esc(student.name)}</option>`;
+        });
     },
 
     onReportStudentChange() {
@@ -2127,10 +2179,7 @@ const UI = {
                 const ct2 = sScores.find(x => x.component === 'ct2')?.score || 0;
                 const pw = sScores.find(x => x.component === 'pw')?.score || 0;
                 const exam = sScores.find(x => x.component === 'exam')?.score || 0;
-                const sTotalSBA = ct1 + gw + ct2 + pw;
-                const sSba50 = (sTotalSBA / 60) * 50;
-                const sExam50 = (exam / 100) * 50;
-                studentTotalScore += (sSba50 + sExam50);
+                studentTotalScore += ((ct1 + gw + ct2 + pw) / 60) * 50 + (exam / 100) * 50;
             });
             return { id: s.id, name: s.name, totalScore: studentTotalScore };
         });
@@ -2149,18 +2198,17 @@ const UI = {
             const ct2 = studentScores.find(s => s.component === 'ct2')?.score || 0;
             const pw = studentScores.find(s => s.component === 'pw')?.score || 0;
             const exam = studentScores.find(s => s.component === 'exam')?.score || 0;
-            const totalSBA = ct1 + gw + ct2 + pw;
-            const sba50 = (totalSBA / 60) * 50;
+            const sba50 = ((ct1 + gw + ct2 + pw) / 60) * 50;
             const exam50 = (exam / 100) * 50;
             const overall = sba50 + exam50;
             const grade = this.calculateGrade(overall);
             const remark = this.getRemark(grade);
             const allStudentOveralls = cls.students.map(s => {
                 const sScores = scores.filter(sc => sc.studentId === s.id && sc.subjectId === subject.id);
-                const sTotalSBA = (sScores.find(x=>x.component==='ct1')?.score||0) + (sScores.find(x=>x.component==='gw')?.score||0) + (sScores.find(x=>x.component==='ct2')?.score||0) + (sScores.find(x=>x.component==='pw')?.score||0);
-                const sExam = sScores.find(x=>x.component==='exam')?.score || 0;
-                return ((sTotalSBA/60)*50) + ((sExam/100)*50);
-            }).sort((a,b) => b-a);
+                const sTotalSBA = (sScores.find(x => x.component === 'ct1')?.score || 0) + (sScores.find(x => x.component === 'gw')?.score || 0) + (sScores.find(x => x.component === 'ct2')?.score || 0) + (sScores.find(x => x.component === 'pw')?.score || 0);
+                const sExam = sScores.find(x => x.component === 'exam')?.score || 0;
+                return ((sTotalSBA / 60) * 50) + ((sExam / 100) * 50);
+            }).sort((a, b) => b - a);
             const pos = allStudentOveralls.indexOf(overall) + 1;
             const posSuffix = pos === 1 ? 'st' : pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th';
             subjectRows += `
@@ -2174,7 +2222,7 @@ const UI = {
                     <td>${pos}${posSuffix}</td>
                 </tr>`;
         });
-        this.lastReportPDF = { subjectRows: subjectRows, positionString: positionString };
+        this.lastReportPDF = { subjectRows, positionString };
         const html = `
             <div class="report-card">
                 <div class="report-card-header">
@@ -2272,8 +2320,7 @@ const UI = {
             conduct: conductSel ? conductSel.value : 'Good',
             subjectRows: this.lastReportPDF.subjectRows
         };
-        const pdfHtml = buildReportCardPDFHtml(data);
-        generatePDFFromHtml(pdfHtml, `Report_Card_${student.name.replace(/\s+/g, '_')}.pdf`);
+        generatePDFFromHtml(buildReportCardPDFHtml(data), `Report_Card_${student.name.replace(/\s+/g, '_')}.pdf`);
     },
 
     calculateGrade(score) {

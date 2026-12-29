@@ -13,23 +13,19 @@ const Store = {
     init() {
         if (this.get('initialized')) {
             console.log("Database already exists. Loading data...");
-            console.log("Classes:", this.get('classes'));
             return;
         }
-        // Fresh device: consult the cloud BEFORE creating anything
         if (window.Sync) {
             Sync.whenReady().then(() => {
                 if (this.get('initialized')) {
                     console.log("☁️ Cloud data received. Loading school data...");
-                    console.log("Classes:", this.get('classes'));
                     return;
                 }
-                console.log("First time running (cloud empty). Seeding empty classes...");
+                console.log("First run (cloud empty). Seeding empty classes...");
                 Seed.generate();
                 this.set('initialized', true);
             });
         } else {
-            console.log("First time running. Seeding empty classes...");
             Seed.generate();
             this.set('initialized', true);
         }

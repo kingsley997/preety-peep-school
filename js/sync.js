@@ -1,4 +1,6 @@
-// js/sync.js - Offline-first cloud sync engine (FINAL: async-safe polling + forceRefresh)
+// js/sync.js — offline-first cloud sync engine (status-safe, single authority per key)
+console.log("✅ sync.js loaded successfully!");
+
 const SYNC_SCHOOL_ID = 'school-main';
 
 const FIREBASE_CONFIG = {
@@ -13,6 +15,7 @@ const FIREBASE_CONFIG = {
 const Sync = {
     ready: false,
     waited: false,
+    connected: false,
     db: null,
     suppress: false,
     lastPush: {},
@@ -23,17 +26,12 @@ const Sync = {
 
     init(config) {
         if (String(config.apiKey).includes('PASTE_')) {
-            console.warn('Sync disabled: Config missing.');
+            console.warn('Sync disabled: config missing.');
             this._setReady();
             return;
         }
-
-        // Global safety: never block the app more than 8 seconds
         setTimeout(() => this._setReady(), 8000);
-
-        // Poll every 200ms until ALL Firebase SDK scripts (app, auth, firestore) finish loading
         const tryInit = () => {
-            // Wait until app, auth, AND firestore scripts have ALL loaded
             if (!window.firebase || !window.firebase.auth || !window.firebase.firestore) {
                 setTimeout(tryInit, 200);
                 return;
@@ -43,20 +41,29 @@ const Sync = {
                 this.db = firebase.firestore();
                 firebase.auth().signInAnonymously()
                     .then(() => {
+                        this.connected = true;
                         console.log("✅ Firebase connected. Sync active.");
+                        this._notifyStatus();
                         this._subscribe();
                     })
                     .catch(err => {
-                        console.error('Sync auth error (Is Anonymous enabled in Firebase Console?):', err);
+                        console.error('Sync auth error (enable Anonymous in Firebase Console):', err);
+                        this.connected = false;
+                        this._notifyStatus();
                         this._setReady();
                     });
             } catch (e) {
                 console.error('Sync init failed:', e);
+                this.connected = false;
+                this._notifyStatus();
                 this._setReady();
             }
         };
-
         tryInit();
+    },
+
+    _notifyStatus() {
+        if (window.UI && typeof UI.onSyncStatus === 'function') UI.onSyncStatus(this.connected);
     },
 
     whenReady() {
@@ -79,9 +86,9 @@ const Sync = {
         if (!this.db) return this._setReady();
         console.log("📡 Subscribing to Firestore changes...");
         this.col().onSnapshot(snap => {
-            console.log(`📥 Cloud snapshot: ${snap.size} document(s)`);
-            let updatedKeys = [];
+            const updatedKeys = [];
             snap.docChanges().forEach(ch => {
+                if (ch.type === 'removed') return;
                 const key = ch.doc.id;
                 const remote = ch.doc.data();
                 if (!remote || typeof remote.updatedAt !== 'number') return;
@@ -97,12 +104,16 @@ const Sync = {
                 this.initialSyncComplete = true;
                 console.log("✅ Initial cloud sync complete.");
             }
-            if (window.UI && UI.onRemoteUpdate && updatedKeys.length > 0) {
+            if (updatedKeys.length && window.UI && typeof UI.onRemoteUpdate === 'function') {
                 updatedKeys.forEach(key => UI.onRemoteUpdate(key));
             }
+            this.connected = true;
+            this._notifyStatus();
             this._setReady();
         }, err => {
-            console.error('Sync listener error (Check Firestore Rules):', err);
+            console.error('Sync listener error (check Firestore Rules):', err);
+            this.connected = false;
+            this._notifyStatus();
             this._setReady();
         });
     },
@@ -113,13 +124,15 @@ const Sync = {
         this.pending[key] = setTimeout(() => {
             const ts = Date.now();
             this.lastPush[key] = ts;
-            this.lastRemote[key] = ts;
             const officer = (window.UI && UI.currentSession && UI.currentSession.username) || 'system';
-            console.log(`📤 Pushing "${key}" to cloud...`);
             this.col().doc(key).set({ v: value, updatedAt: ts, officer }, { merge: true })
-                .then(() => console.log(`✅ "${key}" pushed successfully`))
-                .catch(e => console.error(`❌ Sync push failed for "${key}":`, e));
-        }, 400);
+                .then(() => { this.connected = true; this._notifyStatus(); })
+                .catch(e => {
+                    console.error(`❌ Sync push failed for "${key}":`, e);
+                    this.connected = false;
+                    this._notifyStatus();
+                });
+        }, 350);
     },
 
     forceRefresh() {
@@ -128,6 +141,9 @@ const Sync = {
             snap.forEach(doc => {
                 const remote = doc.data();
                 if (!remote || typeof remote.updatedAt !== 'number') return;
+                if (this.lastPush[doc.id] && remote.updatedAt <= this.lastPush[doc.id]) return;
+                if (this.lastRemote[doc.id] && remote.updatedAt <= this.lastRemote[doc.id]) return;
+                this.lastRemote[doc.id] = remote.updatedAt;
                 this.suppress = true;
                 Store.set(doc.id, remote.v);
                 this.suppress = false;
@@ -146,5 +162,5 @@ const Sync = {
     }
 };
 
-window.Sync = Sync;          // expose to window for the guards
-Sync.init(FIREBASE_CONFIG);  // must appear EXACTLY ONCE
+window.Sync = Sync;
+Sync.init(FIREBASE_CONFIG);

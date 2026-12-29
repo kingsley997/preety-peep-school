@@ -1,4 +1,4 @@
-// js/seed.js - class shells only. The school adds its own students.
+// js/seed.js — class shells only; the school adds its own students
 console.log("✅ seed.js loaded successfully!");
 
 const Seed = {
