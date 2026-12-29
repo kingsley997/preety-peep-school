@@ -42,18 +42,18 @@
             <h3>Navigation</h3>
             <button class="sidebar-close-btn" onclick="UI.closeSidebar()">✕</button>
         </div>
-        <nav class="sidebar-nav">
-            <a href="#" class="sidebar-link active" onclick="UI.navigateToModule('feeding-fee'); return false;">
+                <nav class="sidebar-nav">
+            <a href="#" class="sidebar-link active" onclick="UI.navigateToModule('finance'); return false;">
+                <span class="sidebar-icon">💳</span><span class="sidebar-text">Finance</span>
+            </a>
+            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('feeding-fee'); return false;">
                 <span class="sidebar-icon">💰</span><span class="sidebar-text">Feeding Fee</span>
             </a>
-            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('school-fees'); return false;">
-                <span class="sidebar-icon">🎓</span><span class="sidebar-text">School Fees</span>
-            </a>
-                        <a href="#" class="sidebar-link" onclick="UI.navigateToModule('assessment'); return false;">
+            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('assessment'); return false;">
                 <span class="sidebar-icon">📝</span><span class="sidebar-text">Assessment</span>
             </a>
             <a href="https://sms.arkesel.com" target="_blank" rel="noopener noreferrer" class="sidebar-link" title="Open Arkesel Bulk SMS Platform"
-                 onclick="UI.closeSidebar(); window.open('https://sms.arkesel.com', '_blank', 'noopener'); return false;">
+               onclick="UI.closeSidebar(); window.open('https://sms.arkesel.com', '_blank', 'noopener'); return false;">
                 <span class="sidebar-icon">💬</span><span class="sidebar-text">SMS</span>
             </a>
             <a href="#" class="sidebar-link" onclick="UI.navigateToModule('toiletries'); return false;">
@@ -221,24 +221,29 @@
             <div class="class-grid" id="class-grid-container"></div>
         </div>
 
-        <!-- SCREEN: School Fees -->
-        <div id="school-fees-screen" style="display: none;">
+                <!-- SCREEN: Finance (dashboard + legacy tabs) -->
+        <div id="finance-screen" style="display: none;">
             <div class="dashboard-header">
                 <div style="display: flex; align-items: center; gap: 1rem;">
                     <button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button>
                     <div>
-                        <h1 style="font-size: 1.5rem; color: var(--color-primary); margin-bottom: 0.25rem;">🎓 School Fees</h1>
-                        <p class="text-muted">Term-based Fee Management</p>
+                        <h1 style="font-size: 1.8rem; color: var(--color-primary); margin-bottom: 0.25rem;">💳 Finance</h1>
+                        <p class="text-muted">Fees Collection · Term 1, 2026</p>
+                        <span class="sync-badge is-off"><span class="sync-dot"></span> Offline — saved on this device</span>
                     </div>
                 </div>
             </div>
             <div style="display: flex; gap: 0.5rem; margin-bottom: 1.5rem; border-bottom: 2px solid var(--color-border); padding-bottom: 0.5rem; overflow-x: auto;">
-                <button class="tab-btn active" onclick="UI.switchSchoolFeesTab('setup')" id="tab-fees-setup">💰 Fee Setup</button>
-                <button class="tab-btn" onclick="UI.switchSchoolFeesTab('payment')" id="tab-fees-payment">💵 Record Payment</button>
-                <button class="tab-btn" onclick="UI.switchSchoolFeesTab('ledger')" id="tab-fees-ledger">📋 Student Ledger</button>
-                <button class="tab-btn" onclick="UI.switchSchoolFeesTab('reports')" id="tab-fees-reports">📊 Reports</button>
+                <button class="tab-btn active" onclick="UI.switchFinanceTab('dashboard')" id="tab-fees-dashboard">📊 Dashboard</button>
+                <button class="tab-btn" onclick="UI.switchFinanceTab('setup')" id="tab-fees-setup">💰 Fee Setup</button>
+                <button class="tab-btn" onclick="UI.switchFinanceTab('payment')" id="tab-fees-payment">💵 Record Payment</button>
+                <button class="tab-btn" onclick="UI.switchFinanceTab('ledger')" id="tab-fees-ledger">📋 Student Ledger</button>
+                <button class="tab-btn" onclick="UI.switchFinanceTab('reports')" id="tab-fees-reports">📊 Reports</button>
             </div>
-            <div id="school-fees-setup-view">
+
+            <div id="finance-dashboard-view"></div>
+
+            <div id="school-fees-setup-view" style="display: none;">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
                     <div><h3 style="color: var(--color-primary); margin: 0;">Current Term Fees</h3><p style="color: var(--color-text-muted); font-size: 0.85rem; margin: 0.25rem 0 0 0;">Term 1, 2026</p></div>
                     <button class="btn btn-accent" onclick="UI.showAddFeeTypeModal()" style="padding: 0.5rem 1rem; font-size: 0.9rem;">+ Add Fee Type</button>
@@ -267,6 +272,10 @@
                 <div class="form-group"><label>Filter by Class (Debtors Only)</label><select id="report-class-select" class="form-select" onchange="UI.onReportClassChange()"><option value="">-- Select a Class to View Debtors --</option></select></div>
                 <div id="school-fees-reports-list" class="settings-container" style="margin-top: 1rem;"><p style="color: var(--color-text-muted); text-align: center;">Select a class above to view students with outstanding balances.</p></div>
             </div>
+
+            <div id="finance-drawer-overlay" onclick="UI.finCloseDrawer()"></div>
+            <aside id="finance-drawer" aria-label="Student fee details"></aside>
+            <div id="finance-undo" role="status"></div>
         </div>
 
         <!-- SCREEN: Assessment (CUMULATIVE RECORD FORMAT) -->
@@ -580,10 +589,11 @@
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
     
-        <script src="js/store.js"></script>
+    <script src="js/store.js"></script>
     <script src="js/sync.js"></script>
     <script src="js/seed.js"></script>
     <script src="js/logic.js"></script>
+    <script src="js/finance.js"></script>
     <script src="js/app.js"></script>
 
     <div id="toast-stack" aria-live="polite"></div>

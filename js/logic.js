@@ -358,40 +358,47 @@ const UI = {
         document.getElementById('sidebar-overlay').classList.remove('active');
     },
 
+    // ==========================================
+    // NAVIGATION — Finance is the landing dashboard
+    // ==========================================
     navigateToModule(moduleName) {
         this.closeSidebar();
-        const screens = ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
+        const screens = ['dashboard-screen', 'finance-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
         screens.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
         const links = document.querySelectorAll('.sidebar-link');
         links.forEach(link => link.classList.remove('active'));
-        if (moduleName === 'feeding-fee') {
+        if (moduleName === 'finance' || moduleName === 'school-fees') {
+            document.getElementById('finance-screen').style.display = 'block';
+            this.switchFinanceTab(this.fin ? this.fin.tab : 'dashboard');
+            if (links[0]) links[0].classList.add('active');
+            this.currentScreen = 'finance-screen';
+        } else if (moduleName === 'feeding-fee') {
             document.getElementById('dashboard-screen').style.display = 'block';
             this.renderDashboard();
-            if (links[0]) links[0].classList.add('active');
-        } else if (moduleName === 'school-fees') {
-            document.getElementById('school-fees-screen').style.display = 'block';
-            this.renderFeeTypesSetup();
             if (links[1]) links[1].classList.add('active');
+            this.currentScreen = 'dashboard-screen';
         } else if (moduleName === 'assessment') {
             document.getElementById('assessment-screen').style.display = 'block';
             this.renderAssessmentSubjects();
             if (links[2]) links[2].classList.add('active');
+            this.currentScreen = 'assessment-screen';
         } else if (moduleName === 'toiletries') {
             document.getElementById('toiletries-screen').style.display = 'block';
             this.renderRequiredItems();
-            if (links[3]) links[3].classList.add('active');
+            if (links[4]) links[4].classList.add('active');
+            this.currentScreen = 'toiletries-screen';
         } else if (moduleName === 'admin-settings') {
             document.getElementById('admin-settings-screen').style.display = 'block';
             this.renderAdminSettings();
             this.renderReportsList();
-            if (links[4]) links[4].classList.add('active');
+            if (links[5]) links[5].classList.add('active');
+            this.currentScreen = 'admin-settings-screen';
         }
-        this.currentScreen = moduleName === 'feeding-fee' ? 'dashboard-screen' : moduleName + '-screen';
         this.paintSyncBadges();
     },
 
     navigateTo(screenId, pushHistory = true) {
-        const screens = ['setup-screen', 'login-screen', 'dashboard-screen', 'class-portal-screen', 'admin-settings-screen', 'forgot-password-screen'];
+        const screens = ['setup-screen', 'login-screen', 'dashboard-screen', 'finance-screen', 'class-portal-screen', 'admin-settings-screen', 'forgot-password-screen'];
         screens.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
         const target = document.getElementById(screenId);
         if (target) target.style.display = 'block';
@@ -406,14 +413,15 @@ const UI = {
 
     handlePopState(event) {
         const state = event.state || {};
-        let screenId = state.screen || 'dashboard-screen';
+        let screenId = state.screen || 'finance-screen';
         if (screenId === 'login-screen' && Store.get('current_session')) {
-            screenId = 'dashboard-screen';
-            history.replaceState({ screen: 'dashboard-screen' }, '', '#dashboard-screen');
+            screenId = 'finance-screen';
+            history.replaceState({ screen: 'finance-screen' }, '', '#finance-screen');
         }
         if (state.classId) this.currentClassId = state.classId;
         this.navigateTo(screenId, false);
-        if (screenId === 'dashboard-screen') this.renderDashboard();
+        if (screenId === 'finance-screen') this.switchFinanceTab(this.fin ? this.fin.tab : 'dashboard');
+        else if (screenId === 'dashboard-screen') this.renderDashboard();
         else if (screenId === 'class-portal-screen') {
             const query = document.getElementById('student-search') ? document.getElementById('student-search').value : '';
             this.renderClassPortal(this.currentClassId, query);
@@ -442,17 +450,19 @@ const UI = {
             document.getElementById('user-display-name').textContent = session.username;
             document.getElementById('admin-settings-btn').style.display = session.role === 'admin' ? 'inline-flex' : 'none';
             const hash = window.location.hash.replace('#', '');
-            let targetScreen = 'dashboard-screen';
+            let targetScreen = 'finance-screen';
             if (hash === 'admin-settings-screen') targetScreen = 'admin-settings-screen';
+            else if (hash === 'dashboard-screen') targetScreen = 'dashboard-screen';
             else if (hash === 'class-portal-screen') {
                 const savedClassId = sessionStorage.getItem('currentClassId');
                 if (savedClassId) { this.currentClassId = savedClassId; targetScreen = 'class-portal-screen'; }
             }
             this.navigateTo(targetScreen, false);
             const links = document.querySelectorAll('.sidebar-link');
-            if (targetScreen === 'dashboard-screen') { this.renderDashboard(); if (links[0]) links[0].classList.add('active'); }
+            if (targetScreen === 'finance-screen') { this.switchFinanceTab(this.fin ? this.fin.tab : 'dashboard'); if (links[0]) links[0].classList.add('active'); }
+            else if (targetScreen === 'dashboard-screen') { this.renderDashboard(); if (links[1]) links[1].classList.add('active'); }
             else if (targetScreen === 'class-portal-screen') { this.renderClassPortal(this.currentClassId, ''); }
-            else if (targetScreen === 'admin-settings-screen') { this.renderAdminSettings(); this.renderReportsList(); if (links[4]) links[4].classList.add('active'); }
+            else if (targetScreen === 'admin-settings-screen') { this.renderAdminSettings(); this.renderReportsList(); if (links[5]) links[5].classList.add('active'); }
         } else {
             this.navigateTo('login-screen');
             this.toggleForgotPasswordLink();
@@ -504,9 +514,12 @@ const UI = {
             Store.set('current_session', this.currentSession);
             document.getElementById('user-display-name').textContent = username;
             document.getElementById('admin-settings-btn').style.display = role === 'admin' ? 'inline-flex' : 'none';
-            this.navigateTo('dashboard-screen', true);
-            this.renderDashboard();
-            this.toast(`Welcome, ${username} — board is live`, 'success');
+            this.navigateTo('finance-screen', true);
+            this.switchFinanceTab('dashboard');
+            const links = document.querySelectorAll('.sidebar-link');
+            links.forEach(l => l.classList.remove('active'));
+            if (links[0]) links[0].classList.add('active');
+            this.toast(`Welcome, ${username} — Finance is live`, 'success');
         } else { errorMsg.style.display = 'block'; }
     },
 
@@ -727,7 +740,7 @@ const UI = {
     resetStatus(classId, studentId) { this.showConfirm("Reset this student to Unpaid?", () => { this.updateStudentStatus(classId, studentId, 'unpaid'); }); },
 
     deleteStudentPermanently(classId, studentId) {
-        this.showConfirm("⚠️ PERMANENTLY DELETE this student?\n\nThey will be instantly removed from the Feeding Fee, Toiletries, School Fees, and Assessment portals on every device.", () => {
+        this.showConfirm("⚠️ PERMANENTLY DELETE this student?\n\nThey will be instantly removed from the Feeding Fee, Toiletries, Finance and Assessment portals on every device.", () => {
             const classes = Store.get('classes') || [];
             const masterCls = classes.find(c => c.id === classId);
             if (masterCls) {
@@ -775,14 +788,14 @@ const UI = {
 
     openAdminSettings() {
         this.closeSidebar();
-        const screens = ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
+        const screens = ['dashboard-screen', 'finance-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
         screens.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
         document.getElementById('admin-settings-screen').style.display = 'block';
         this.renderAdminSettings();
         this.renderReportsList();
         const links = document.querySelectorAll('.sidebar-link');
         links.forEach(link => link.classList.remove('active'));
-        if (links[4]) links[4].classList.add('active');
+        if (links[5]) links[5].classList.add('active');
         this.currentScreen = 'admin-settings-screen';
         history.pushState({ screen: 'admin-settings-screen' }, '', '#admin-settings-screen');
         this.paintSyncBadges();
@@ -790,7 +803,7 @@ const UI = {
 
     goBackFromSettings() {
         this.closeSidebar();
-        this.navigateToModule('feeding-fee');
+        this.navigateToModule('finance');
     },
 
     renderAdminSettings() {
@@ -908,7 +921,7 @@ const UI = {
                 'school_fee_types', 'student_fee_payments',
                 'assessment_subjects', 'assessment_scores',
                 'toiletries_required', 'toiletries_checklist',
-                'daily_reports', 'initialized'
+                'daily_reports', 'finance_views', 'initialized'
             ];
             let pushedCount = 0;
             keysToSync.forEach(key => {
@@ -926,9 +939,13 @@ const UI = {
         Sync.forceRefresh().then(() => {
             this.reconcileBoardWithClasses();
             this.toast('Latest cloud data downloaded', 'success');
-            if (this.currentScreen === 'admin-settings-screen') { this.renderAdminSettings(); this.renderReportsList(); }
-            else if (this.currentScreen === 'dashboard-screen') { this.renderDashboard(); }
-            else if (this.currentScreen === 'class-portal-screen') {
+            if (this.currentScreen === 'finance-screen') {
+                if (this.renderFinanceDashboard) this.renderFinanceDashboard();
+            } else if (this.currentScreen === 'admin-settings-screen') {
+                this.renderAdminSettings(); this.renderReportsList();
+            } else if (this.currentScreen === 'dashboard-screen') {
+                this.renderDashboard();
+            } else if (this.currentScreen === 'class-portal-screen') {
                 const q = document.getElementById('student-search');
                 this.renderClassPortal(this.currentClassId, q ? q.value : '');
             }
@@ -947,7 +964,12 @@ const UI = {
         }
         if (key === 'classes') this.reconcileBoardWithClasses();
         try {
-            if (this.currentScreen === 'dashboard-screen') {
+            if (this.currentScreen === 'finance-screen') {
+                if (this.renderFinanceDashboard) this.renderFinanceDashboard();
+                if (this.fin && this.fin.tab === 'ledger') this.onLedgerClassChange();
+                if (this.fin && this.fin.tab === 'reports') this.initializeReportsView();
+                if (this.fin && this.fin.tab === 'setup') this.renderFeeTypesSetup();
+            } else if (this.currentScreen === 'dashboard-screen') {
                 this.renderDashboard();
             } else if (this.currentScreen === 'class-portal-screen') {
                 const q = document.getElementById('student-search');
@@ -1100,6 +1122,9 @@ const UI = {
         this.toast('Report downloaded', 'success');
     },
 
+    // ==========================================
+    // TOILETRIES
+    // ==========================================
     switchToiletriesTab(tabName) {
         document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
         document.getElementById(`tab-${tabName}`).classList.add('active');
@@ -1369,18 +1394,31 @@ const UI = {
         document.body.removeChild(textArea);
     },
 
-    switchSchoolFeesTab(tabName) {
-        document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
-        document.getElementById(`tab-fees-${tabName}`).classList.add('active');
-        document.getElementById('school-fees-setup-view').style.display = tabName === 'setup' ? 'block' : 'none';
-        document.getElementById('school-fees-payment-view').style.display = tabName === 'payment' ? 'block' : 'none';
-        document.getElementById('school-fees-ledger-view').style.display = tabName === 'ledger' ? 'block' : 'none';
-        document.getElementById('school-fees-reports-view').style.display = tabName === 'reports' ? 'block' : 'none';
+    // ==========================================
+    // FINANCE (legacy tabs + dashboard hook)
+    // ==========================================
+    switchFinanceTab(tabName) {
+        if (this.fin) this.fin.tab = tabName;
+        document.querySelectorAll('#finance-screen .tab-btn').forEach(btn => btn.classList.remove('active'));
+        const btn = document.getElementById(`tab-fees-${tabName}`);
+        if (btn) btn.classList.add('active');
+        const dash = document.getElementById('finance-dashboard-view');
+        if (dash) dash.style.display = tabName === 'dashboard' ? 'block' : 'none';
+        const setup = document.getElementById('school-fees-setup-view');
+        const payment = document.getElementById('school-fees-payment-view');
+        const ledger = document.getElementById('school-fees-ledger-view');
+        const reports = document.getElementById('school-fees-reports-view');
+        if (setup) setup.style.display = tabName === 'setup' ? 'block' : 'none';
+        if (payment) payment.style.display = tabName === 'payment' ? 'block' : 'none';
+        if (ledger) ledger.style.display = tabName === 'ledger' ? 'block' : 'none';
+        if (reports) reports.style.display = tabName === 'reports' ? 'block' : 'none';
+        if (tabName === 'dashboard' && this.renderFinanceDashboard) this.renderFinanceDashboard();
         if (tabName === 'setup') this.renderFeeTypesSetup();
         if (tabName === 'payment') this.initializePaymentView();
         if (tabName === 'ledger') this.initializeLedgerView();
         if (tabName === 'reports') this.initializeReportsView();
     },
+    switchSchoolFeesTab(tabName) { this.switchFinanceTab(tabName); },
 
     renderFeeTypesSetup() {
         const feeTypes = Store.get('school_fee_types') || [];
@@ -1875,6 +1913,9 @@ const UI = {
         container.innerHTML = html;
     },
 
+    // ==========================================
+    // ASSESSMENT
+    // ==========================================
     switchAssessmentTab(tabName) {
         document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
         document.getElementById(`tab-assess-${tabName}`).classList.add('active');
