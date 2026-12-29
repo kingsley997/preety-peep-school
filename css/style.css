@@ -447,3 +447,9 @@ body {
     .btn-print-report, .sidebar, .dashboard-header, #sidebar-overlay { display: none !important; }
     .report-info-value, .report-remarks-text, .report-school-info { border-bottom: 1px solid #000 !important; background: transparent !important; }
 }
+/* Palette-matched scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--color-accent) #f3e7d3; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: #f3e7d3; border-radius: 10px; }
+*::-webkit-scrollbar-thumb { background: linear-gradient(180deg, #fbaf3b, var(--color-accent)); border-radius: 10px; border: 2px solid #f3e7d3; }
+*::-webkit-scrollbar-thumb:hover { background: var(--color-accent-deep); }

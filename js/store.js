@@ -17,7 +17,7 @@ const Store = {
             return;
         }
 
-        // Fresh device: consult the cloud BEFORE seeding anything
+        // Fresh device: consult the cloud BEFORE creating anything
         if (window.Sync) {
             Sync.whenReady().then(() => {
                 if (this.get('initialized')) {
@@ -25,12 +25,12 @@ const Store = {
                     console.log("Classes:", this.get('classes'));
                     return;
                 }
-                console.log("First time running (cloud empty). Seeding database...");
+                console.log("First time running (cloud empty). Seeding empty classes...");
                 Seed.generate();
                 this.set('initialized', true);
             });
         } else {
-            console.log("First time running. Seeding database...");
+            console.log("First time running. Seeding empty classes...");
             Seed.generate();
             this.set('initialized', true);
         }

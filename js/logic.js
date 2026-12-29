@@ -328,7 +328,7 @@ const UI = {
 
     togglePassword(inputId, btn) {
         const input = document.getElementById(inputId);
-        if (input.type === "password") { input.type = "text"; btn.textContent = "🙈"; } 
+        if (input.type === "password") { input.type = "text"; btn.textContent = "🙈"; }
         else { input.type = "password"; btn.textContent = "👁️"; }
     },
 
@@ -392,10 +392,10 @@ const UI = {
             const el = document.getElementById(id);
             if (el) el.style.display = 'none';
         });
-        
+
         const links = document.querySelectorAll('.sidebar-link');
         links.forEach(link => link.classList.remove('active'));
-        
+
         if (moduleName === 'feeding-fee') {
             document.getElementById('dashboard-screen').style.display = 'block';
             this.renderDashboard();
@@ -410,7 +410,7 @@ const UI = {
             if (links[2]) links[2].classList.add('active');
         } else if (moduleName === 'toiletries') {
             document.getElementById('toiletries-screen').style.display = 'block';
-            this.renderRequiredItems(); 
+            this.renderRequiredItems();
             if (links[3]) links[3].classList.add('active');
         } else if (moduleName === 'admin-settings') {
             document.getElementById('admin-settings-screen').style.display = 'block';
@@ -471,7 +471,7 @@ const UI = {
             window.addEventListener('popstate', (e) => this.handlePopState(e));
         }
         const session = Store.get('current_session');
-        if (!Auth.isAdminSetup()) { 
+        if (!Auth.isAdminSetup()) {
             this.navigateTo('setup-screen');
         } else if (session && session.username) {
             this.currentSession = session;
@@ -499,7 +499,7 @@ const UI = {
                 this.renderReportsList();
                 if (links[4]) links[4].classList.add('active');
             }
-        } else { 
+        } else {
             this.navigateTo('login-screen');
             this.toggleForgotPasswordLink();
         }
@@ -551,15 +551,15 @@ const UI = {
             document.getElementById('user-display-name').textContent = username;
             document.getElementById('admin-settings-btn').style.display = role === 'admin' ? 'inline-flex' : 'none';
             this.navigateTo('dashboard-screen', true);
-            this.renderDashboard(); 
+            this.renderDashboard();
         } else { errorMsg.style.display = 'block'; }
     },
 
-    logout() { 
+    logout() {
         this.closeSidebar();
-        Store.set('current_session', null); 
+        Store.set('current_session', null);
         sessionStorage.removeItem('currentClassId');
-        location.reload(); 
+        location.reload();
     },
 
     showForgotPassword() {
@@ -630,22 +630,16 @@ const UI = {
         location.reload();
     },
 
+    // ==========================================
+    // FEEDING FEE DASHBOARD (cloud-reconciled roster)
+    // ==========================================
     renderDashboard() {
         const today = new Date();
         const dateStr = this.getLocalDateStr();
         const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
         document.getElementById('current-date').textContent = today.toLocaleDateString('en-GB', options);
-        let roster = Store.get(`roster_${dateStr}`);
-        if (!roster) {
-            const classes = Store.get('classes');
-            if (!classes) return;
-            roster = classes.map(cls => ({
-                classId: cls.id, className: cls.name, fee: cls.fee,
-                students: cls.students.map(s => ({ ...s, status: 'unpaid', time: null }))
-            }));
-            Store.set(`roster_${dateStr}`, roster);
-        }
-        let totalExpected = 0, totalCollected = 0;
+        const roster = this.syncRosterWithClasses();
+        let totalExpected = 0, totalCollected = 0, totalStudents = 0;
         const gridContainer = document.getElementById('class-grid-container');
         let gridHtml = '';
         roster.forEach(cls => {
@@ -655,6 +649,7 @@ const UI = {
                 if (student.status === 'exempt') notPayingCount++;
                 if (student.status === 'paid') { classCollected += cls.fee; paidCount++; }
             });
+            totalStudents += cls.students.length;
             let billableStudents = cls.students.length - absentCount - notPayingCount;
             classExpected = billableStudents * cls.fee;
             totalExpected += classExpected;
@@ -663,7 +658,7 @@ const UI = {
             gridHtml += `
                 <div class="class-card" onclick="UI.openClassPortal('${cls.classId}')">
                     <div class="class-card-header">
-                        <span class="class-name">${cls.className}</span>
+                        <span class="class-name">${esc(cls.className)}</span>
                         <span class="class-fee">GHS ${(cls.fee / 100).toFixed(2)}</span>
                     </div>
                     <div class="progress-container">
@@ -675,6 +670,11 @@ const UI = {
                     </div>
                 </div>`;
         });
+        if (totalStudents === 0) {
+            gridHtml = `<div style="grid-column: 1 / -1; background: #fff7e8; border: 1px solid var(--color-accent, #f59e0b); border-radius: var(--radius-lg, 16px); padding: 1.25rem 1.5rem; color: var(--color-text-main, #1e293b); font-weight: 600;">
+                📋 No students yet. Open any class below and use "+ Add Student" to build your own list — it syncs to every device instantly.
+            </div>` + gridHtml;
+        }
         gridContainer.innerHTML = gridHtml;
         const totalOutstanding = totalExpected - totalCollected;
         document.getElementById('stat-expected').textContent = `GHS ${(totalExpected / 100).toFixed(2)}`;
@@ -690,15 +690,14 @@ const UI = {
         this.renderClassPortal(classId, '');
     },
 
-    goBackToDashboard() { 
+    goBackToDashboard() {
         sessionStorage.removeItem('currentClassId');
-        history.back(); 
+        history.back();
     },
 
     renderClassPortal(classId, filterQuery = '') {
         this.currentClassId = classId;
-        const dateStr = this.getLocalDateStr();
-        const roster = Store.get(`roster_${dateStr}`);
+        const roster = this.syncRosterWithClasses();
         const cls = roster.find(c => c.classId === classId);
         if (!cls) return;
         document.getElementById('portal-class-name').textContent = cls.className;
@@ -712,7 +711,9 @@ const UI = {
         const container = document.getElementById('student-list-container');
         let htmlContent = '';
         if (studentsToShow.length === 0) {
-            htmlContent = '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">No students found matching that name.</div>';
+            htmlContent = filterQuery
+                ? '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">No students found matching that name.</div>'
+                : '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">No students in this class yet.<br>Use the "+ Add Student" box above to add your first student — they appear on every device.</div>';
         } else {
             studentsToShow.forEach(student => {
                 if (student.status === 'paid') { paidCount++; collectedTotal += cls.fee; }
@@ -734,10 +735,10 @@ const UI = {
                     badgeHTML = `<span class="status-badge status-exempt">Not Paying</span>`;
                     actionHTML = `<button class="btn-icon btn-undo" onclick="UI.resetStatus('${classId}', '${student.id}')" title="Reset to Unpaid">↩️</button>`;
                 }
-                
+
                 htmlContent += `
                     <div class="student-row">
-                        <div class="student-info"><span class="student-name">${student.name}</span>${badgeHTML}</div>
+                        <div class="student-info"><span class="student-name">${esc(student.name)}</span>${badgeHTML}</div>
                         <div class="student-actions">${actionHTML}
                             <button class="btn-icon" onclick="UI.deleteStudentPermanently('${classId}', '${student.id}')" title="Delete Permanently from All Portals" style="color: #dc2626;">🗑️</button>
                         </div>
@@ -757,7 +758,9 @@ const UI = {
     updateStudentStatus(classId, studentId, status) {
         const dateStr = this.getLocalDateStr();
         const roster = Store.get(`roster_${dateStr}`);
+        if (!roster) return;
         const cls = roster.find(c => c.classId === classId);
+        if (!cls) return;
         const student = cls.students.find(s => s.id === studentId);
         if (student) {
             student.status = status;
@@ -796,48 +799,50 @@ const UI = {
 
             const searchVal = document.getElementById('student-search') ? document.getElementById('student-search').value : '';
             this.renderClassPortal(classId, searchVal);
-            
+
             alert("✅ Student permanently removed from all active portals.");
         });
     },
-    
+
     addStudentForToday() {
         const nameInput = document.getElementById('new-student-name');
         const genderInput = document.getElementById('new-student-gender');
         const name = nameInput.value.trim();
         const gender = genderInput ? genderInput.value : 'boy';
         if (!name) return alert("Please enter a student name.");
-        
+
         const dateStr = this.getLocalDateStr();
-        const roster = Store.get(`roster_${dateStr}`);
+        let roster = Store.get(`roster_${dateStr}`);
+        if (!roster) roster = this.syncRosterWithClasses();
         const cls = roster.find(c => c.classId === this.currentClassId);
-        
+        if (!cls) return alert("Class not found. Please go back and open the class again.");
+
         const masterClasses = Store.get('classes') || [];
         const masterClass = masterClasses.find(c => c.id === this.currentClassId);
-        
-        const newStudent = { 
-            id: `student_${Date.now()}`, 
-            name: name, 
+
+        const newStudent = {
+            id: `student_${Date.now()}`,
+            name: name,
             gender: gender,
-            fee: cls.fee, 
-            status: 'unpaid', 
-            time: null 
+            fee: cls.fee,
+            status: 'unpaid',
+            time: null
         };
-        
+
         cls.students.push(newStudent);
         Store.set(`roster_${dateStr}`, roster);
-        
+
         if (masterClass) {
             masterClass.students.push({ id: newStudent.id, name: newStudent.name, gender: newStudent.gender, fee: newStudent.fee });
             Store.set('classes', masterClasses);
         }
-        
-        nameInput.value = ''; 
+
+        nameInput.value = '';
         document.getElementById('student-search').value = '';
         this.renderClassPortal(this.currentClassId, '');
     },
 
-    openAdminSettings() { 
+    openAdminSettings() {
         this.closeSidebar();
         const screens = ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
         screens.forEach(id => {
@@ -853,10 +858,10 @@ const UI = {
         this.currentScreen = 'admin-settings-screen';
         history.pushState({ screen: 'admin-settings-screen' }, '', '#admin-settings-screen');
     },
-    
-    goBackFromSettings() { 
-        this.closeSidebar(); 
-        this.navigateToModule('feeding-fee'); 
+
+    goBackFromSettings() {
+        this.closeSidebar();
+        this.navigateToModule('feeding-fee');
     },
 
     renderAdminSettings() {
@@ -864,13 +869,13 @@ const UI = {
         if (cashierData) document.getElementById('cashier-username').value = cashierData.username;
         else document.getElementById('cashier-username').value = '';
         document.getElementById('cashier-password').value = '';
-        const classes = Store.get('classes');
+        const classes = Store.get('classes') || [];
         const container = document.getElementById('settings-list-container');
         let settingsHtml = '';
         classes.forEach(cls => {
             const feeInGhs = (cls.fee / 100).toFixed(2);
             settingsHtml += `<div class="settings-row">
-                <span class="settings-class-name">${cls.name}</span>
+                <span class="settings-class-name">${esc(cls.name)}</span>
                 <div class="settings-input-wrapper">
                     <input type="number" step="0.10" min="0" class="settings-input" id="fee-${cls.id}" value="${feeInGhs}">
                     <span class="currency-label">GHS</span>
@@ -1003,6 +1008,7 @@ const UI = {
             return alert("⚠️ Sync is not connected to the cloud yet. Please wait a few seconds and try again.");
         }
         Sync.forceRefresh().then(() => {
+            this.syncRosterWithClasses();
             alert("✅ Successfully downloaded the latest data from the cloud!\n\nAll cashier accounts, students and settings are now up to date on this device.");
             if (this.currentScreen === 'admin-settings-screen') {
                 this.renderAdminSettings();
@@ -1027,6 +1033,8 @@ const UI = {
             this.toggleForgotPasswordLink();
             return;
         }
+        // Master class list changed on another device → reconcile today's board
+        if (key === 'classes') this.syncRosterWithClasses();
         try {
             if (this.currentScreen === 'dashboard-screen') {
                 this.renderDashboard();
@@ -1042,11 +1050,63 @@ const UI = {
         }
     },
 
+    // ==========================================
+    // SINGLE SOURCE OF TRUTH: master classes → daily roster
+    // ==========================================
+    syncRosterWithClasses() {
+        const dateStr = this.getLocalDateStr();
+        const classes = Store.get('classes') || [];
+        const existing = Store.get(`roster_${dateStr}`);
+        if (!existing) {
+            const fresh = classes.map(cls => ({
+                classId: cls.id, className: cls.name, fee: cls.fee,
+                students: (cls.students || []).map(s => ({ ...s, status: 'unpaid', time: null }))
+            }));
+            Store.set(`roster_${dateStr}`, fresh);
+            return fresh;
+        }
+        let changed = existing.length !== classes.length;
+        const next = classes.map(cls => {
+            const prev = existing.find(r => r.classId === cls.id);
+            const prevStudents = prev ? prev.students : [];
+            const students = (cls.students || []).map(s => {
+                const old = prevStudents.find(p => p.id === s.id);
+                return old ? { ...s, status: old.status, time: old.time } : { ...s, status: 'unpaid', time: null };
+            });
+            if (!prev || prev.fee !== cls.fee || prev.className !== cls.name ||
+                students.length !== prevStudents.length ||
+                students.some((s, i) => !prevStudents[i] || prevStudents[i].id !== s.id)) changed = true;
+            return { classId: cls.id, className: cls.name, fee: cls.fee, students };
+        });
+        if (changed) {
+            Store.set(`roster_${dateStr}`, next);
+            return next;
+        }
+        return existing;
+    },
+
+    clearAllStudentLists() {
+        this.showConfirm("⚠️ Remove ALL students from every class on every device?\n\nFees, staff accounts and saved reports are kept. You will add your own students afterwards.", () => {
+            const classes = Store.get('classes') || [];
+            classes.forEach(cls => { cls.students = []; });
+            Store.set('classes', classes);
+            const dateStr = this.getLocalDateStr();
+            const roster = Store.get(`roster_${dateStr}`);
+            if (roster) {
+                roster.forEach(cls => { cls.students = []; });
+                Store.set(`roster_${dateStr}`, roster);
+            }
+            this.renderAdminSettings();
+            alert("✅ All class lists are now empty on every device.\n\nOpen any class portal and use '+ Add Student' to build your own list.");
+        });
+    },
+
     saveAdminFees() {
-        const classes = Store.get('classes');
+        const classes = Store.get('classes') || [];
         let updated = false;
         classes.forEach(cls => {
             const input = document.getElementById(`fee-${cls.id}`);
+            if (!input) return;
             const newFeeGhs = parseFloat(input.value);
             if (!isNaN(newFeeGhs) && newFeeGhs >= 0) {
                 const newFeePesewas = Math.round(newFeeGhs * 100);
@@ -1055,15 +1115,7 @@ const UI = {
         });
         if (updated) {
             Store.set('classes', classes);
-            const dateStr = this.getLocalDateStr();
-            const roster = Store.get(`roster_${dateStr}`);
-            if (roster) {
-                roster.forEach(cls => {
-                    const masterClass = classes.find(m => m.id === cls.classId);
-                    if (masterClass) cls.fee = masterClass.fee;
-                });
-                Store.set(`roster_${dateStr}`, roster);
-            }
+            this.syncRosterWithClasses();
             alert("✅ Fees updated successfully!");
             history.back();
         } else { alert("No changes were made."); }
@@ -1097,7 +1149,7 @@ const UI = {
                     totalPresent, totalPaidStudents, totalAbsent, totalNotPaying, classDetails: classSummaries
                 };
                 let reports = Store.get('daily_reports') || [];
-                reports.unshift(report); 
+                reports.unshift(report);
                 Store.set('daily_reports', reports);
                 const resetRoster = roster.map(cls => ({ ...cls, students: cls.students.map(s => ({ ...s, status: 'unpaid', time: null })) }));
                 Store.set(`roster_${dateStr}`, resetRoster);
@@ -1123,7 +1175,7 @@ const UI = {
         reports.forEach(rep => {
             reportsHtml += `<div class="settings-row" style="cursor: pointer;" onclick="UI.viewReport(${rep.id})">
                 <div><strong style="color: var(--color-primary);">${rep.date}</strong><span style="color: var(--color-text-muted); font-size: 0.85rem; margin-left: 10px;">at ${rep.timeFinished}</span></div>
-                <div style="text-align: right;"><span style="font-weight: 700; color: var(--color-accent);">GHS ${(rep.totalCollected / 100).toFixed(2)}</span><span style="font-size: 0.8rem; color: var(--color-text-muted); display: block;">By ${rep.officer}</span></div>
+                <div style="text-align: right;"><span style="font-weight: 700; color: var(--color-accent);">GHS ${(rep.totalCollected / 100).toFixed(2)}</span><span style="font-size: 0.8rem; color: var(--color-text-muted); display: block;">By ${esc(rep.officer)}</span></div>
             </div>`;
         });
         container.innerHTML = reportsHtml;
@@ -1187,8 +1239,8 @@ const UI = {
         required.forEach(item => {
             html += `<div class="toiletry-card">
                 <div class="toiletry-header">
-                    <span class="toiletry-name">${item.name}</span>
-                    <span class="required-badge">${item.requiredQty} ${item.unit}</span>
+                    <span class="toiletry-name">${esc(item.name)}</span>
+                    <span class="required-badge">${item.requiredQty} ${esc(item.unit)}</span>
                 </div>
                 <p style="color: var(--color-text-muted); font-size: 0.85rem; margin: 0;">Required per student</p>
                 <div class="toiletry-actions">
@@ -1234,7 +1286,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('toiletry-checklist-class');
         select.innerHTML = '<option value="">-- Select a Class --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)}</option>`; });
         document.getElementById('toiletries-checklist-list').style.display = 'none';
         document.getElementById('save-checklist-btn').style.display = 'none';
     },
@@ -1245,7 +1297,7 @@ const UI = {
         const saveBtn = document.getElementById('save-checklist-btn');
         const searchContainer = document.getElementById('toiletry-search-container');
         const searchInput = document.getElementById('toiletry-checklist-search');
-        
+
         if (searchInput) searchInput.value = '';
         if (!classId) {
             listContainer.style.display = 'none';
@@ -1264,8 +1316,8 @@ const UI = {
         }
 
         const dateStr = this.getLocalDateStr();
-        const roster = Store.get(`roster_${dateStr}`);
-        const cls = roster ? roster.find(c => c.classId === classId) : null;
+        const roster = this.syncRosterWithClasses();
+        const cls = roster.find(c => c.classId === classId);
 
         if (!cls || cls.students.length === 0) {
             listContainer.innerHTML = '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">No students in this class today.</div>';
@@ -1283,8 +1335,8 @@ const UI = {
         sortedStudents.forEach(student => {
             let itemsHtml = '';
             const safeStudentNameAttr = student.name.toLowerCase().replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-            const safeDisplayName = student.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-            
+            const safeDisplayName = esc(student.name);
+
             required.forEach(item => {
                 let isSelected = false;
                 if (todayRecord) {
@@ -1292,7 +1344,7 @@ const UI = {
                     if (savedStudent && savedStudent.items.includes(item.id)) isSelected = true;
                 }
                 const selectedClass = isSelected ? 'selected' : '';
-                const safeItemName = item.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                const safeItemName = esc(item.name);
                 itemsHtml += `<button class="item-toggle ${selectedClass}" onclick="UI.toggleToiletryItem(this, '${student.id}', '${item.id}')" data-student="${student.id}" data-item="${item.id}">${safeItemName}</button>`;
             });
 
@@ -1365,7 +1417,7 @@ const UI = {
         const dateStr = this.getLocalDateStr();
         const timeStr = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
         const className = document.getElementById('toiletry-checklist-class').options[document.getElementById('toiletry-checklist-class').selectedIndex].text;
-        
+
         const filteredRecords = records.filter(rec => !(rec.date === dateStr && rec.classId === classId));
         filteredRecords.unshift({ id: Date.now(), date: dateStr, time: timeStr, classId: classId, className: className, students: studentRecords });
         Store.set('toiletries_checklist', filteredRecords);
@@ -1405,13 +1457,13 @@ const UI = {
                 required.forEach(reqItem => {
                     if (!broughtItems.includes(reqItem.id)) missingItems.push(`${reqItem.name} (${reqItem.requiredQty} ${reqItem.unit})`);
                 });
-                const statusHTML = missingItems.length === 0 ? '<span class="status-complete">✅ Complete</span>' : `<span class="status-missing">⚠️ Missing: ${missingItems.join(', ')}</span>`;
-                tableRows += `<tr><td style="font-weight: 500; white-space: nowrap;">${student.name}</td><td>${statusHTML}</td></tr>`;
+                const statusHTML = missingItems.length === 0 ? '<span class="status-complete">✅ Complete</span>' : `<span class="status-missing">⚠️ Missing: ${esc(missingItems.join(', '))}</span>`;
+                tableRows += `<tr><td style="font-weight: 500; white-space: nowrap;">${esc(student.name)}</td><td>${statusHTML}</td></tr>`;
             });
 
             html += `<details class="report-accordion">
                 <summary class="report-summary">
-                    <span>📅 ${rec.date} - ${rec.className}</span>
+                    <span>📅 ${rec.date} - ${esc(rec.className)}</span>
                     <span style="font-size: 0.85rem; color: var(--color-text-muted); font-weight: normal;">${completeCount} ✅ | ${missingCount} ⚠️</span>
                 </summary>
                 <div class="report-body">
@@ -1484,7 +1536,7 @@ const UI = {
         feeTypes.forEach(fee => {
             html += `<div class="fee-card">
                 <div class="fee-header">
-                    <span class="fee-name">${fee.name}</span>
+                    <span class="fee-name">${esc(fee.name)}</span>
                     <span class="fee-amount">GHS ${(fee.amount / 100).toFixed(2)}</span>
                 </div>
                 <div class="fee-actions">
@@ -1554,7 +1606,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('payment-class-select');
         select.innerHTML = '<option value="">-- Select a Class First --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)}</option>`; });
     },
 
     onPaymentClassChange() {
@@ -1574,7 +1626,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-        const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name));
+        const sortedStudents = [...(cls.students || [])].sort((a, b) => a.name.localeCompare(b.name));
         const listContainer = document.getElementById('school-fees-student-list');
         if (sortedStudents.length === 0) {
             listContainer.innerHTML = '<div style="padding: 1rem; text-align: center; color: var(--color-text-muted);">No students in this class.</div>';
@@ -1583,7 +1635,7 @@ const UI = {
         let html = '';
         sortedStudents.forEach(student => {
             html += `<div class="student-search-result" data-name="${student.name.toLowerCase()}" onclick="UI.selectStudentForPayment('${student.id}', '${classId}')">
-                <div class="student-search-name">${student.name}</div>
+                <div class="student-search-name">${esc(student.name)}</div>
             </div>`;
         });
         listContainer.innerHTML = html;
@@ -1622,8 +1674,8 @@ const UI = {
             <div class="payment-student-card">
                 <div class="payment-student-header">
                     <div>
-                        <div class="payment-student-name">${student.name}</div>
-                        <div class="payment-student-class">${cls.name} (${getDepartment(cls.name)})</div>
+                        <div class="payment-student-name">${esc(student.name)}</div>
+                        <div class="payment-student-class">${esc(cls.name)} (${getDepartment(cls.name)})</div>
                     </div>
                     <button class="btn" style="background: #f1f5f9; color: var(--color-text-main);" onclick="UI.resetPaymentView('${cls.id}')">↩️ Change Student</button>
                 </div>
@@ -1664,7 +1716,7 @@ const UI = {
                 feesHtml += `<label class="fee-checkbox-item" style="cursor: pointer;" onclick="UI.updatePaymentAmount('${studentId}')">
                     <div class="fee-checkbox-left">
                         <input type="checkbox" class="fee-checkbox-input" value="${fee.id}" data-amount="${outstanding}" onchange="UI.updatePaymentAmount('${studentId}')">
-                        <div class="fee-checkbox-name">${fee.name}</div>
+                        <div class="fee-checkbox-name">${esc(fee.name)}</div>
                     </div>
                     <div class="fee-checkbox-amount">Outstanding: GHS ${(outstanding / 100).toFixed(2)}</div>
                 </label>`;
@@ -1674,9 +1726,9 @@ const UI = {
         const modal = document.getElementById('record-payment-modal');
         modal.innerHTML = `
             <div style="background: white; padding: 2rem; border-radius: var(--radius-lg); max-width: 500px; width: 90%; box-shadow: var(--shadow-lg); max-height: 90vh; overflow-y: auto;">
-                <h3 style="color: var(--color-primary); margin-bottom: 1rem;">Record Payment for ${student.name}</h3>
+                <h3 style="color: var(--color-primary); margin-bottom: 1rem;">Record Payment for ${esc(student.name)}</h3>
                 <div style="background: var(--color-bg); padding: 1rem; border-radius: var(--radius-md); margin-bottom: 1.5rem;">
-                    <strong>Class:</strong> ${cls.name} <br>
+                    <strong>Class:</strong> ${esc(cls.name)} <br>
                     <strong>Department:</strong> ${getDepartment(cls.name)} <br>
                     <strong>Total Outstanding:</strong> <span style="color: var(--color-danger); font-weight: 700;">GHS ${(totalOutstanding / 100).toFixed(2)}</span>
                 </div>
@@ -1790,23 +1842,23 @@ const UI = {
                     <h2 style="color: var(--color-primary); margin: 0; font-size: 1.5rem;">MOUNT ZION ROYAL COMPLEX</h2>
                     <p style="color: var(--color-text-muted); margin: 5px 0 0 0; font-size: 0.9rem;">Official Fee Receipt</p>
                 </div>
-                
+
                 <div style="display: flex; justify-content: space-between; margin-bottom: 1.5rem; font-size: 0.9rem;">
                     <div><strong>Receipt #:</strong> ${receiptId}</div>
                     <div><strong>Date:</strong> ${dateStr}</div>
                 </div>
 
                 <div style="background: var(--color-bg); padding: 1rem; border-radius: var(--radius-md); margin-bottom: 1.5rem;">
-                    <div style="margin-bottom: 0.5rem;"><strong>Student:</strong> ${student.name}</div>
-                    <div style="margin-bottom: 0.5rem;"><strong>Class:</strong> ${cls.name}</div>
+                    <div style="margin-bottom: 0.5rem;"><strong>Student:</strong> ${esc(student.name)}</div>
+                    <div style="margin-bottom: 0.5rem;"><strong>Class:</strong> ${esc(cls.name)}</div>
                     <div style="margin-bottom: 0.5rem;"><strong>Department:</strong> ${department}</div>
-                    <div><strong>Payment Method:</strong> ${method}</div>
+                    <div><strong>Payment Method:</strong> ${esc(method)}</div>
                 </div>
 
                 <div style="margin-bottom: 1.5rem;">
                     <strong style="display: block; margin-bottom: 0.5rem;">Fees Paid:</strong>
                     <ul style="list-style: none; padding: 0; margin: 0;">
-                        ${paymentDetails.map(d => `<li style="padding: 0.5rem 0; border-bottom: 1px dashed var(--color-border); display: flex; justify-content: space-between;"><span>${d.split(':')[0]}</span><span style="font-weight: 700;">${d.split(':')[1]}</span></li>`).join('')}
+                        ${paymentDetails.map(d => `<li style="padding: 0.5rem 0; border-bottom: 1px dashed var(--color-border); display: flex; justify-content: space-between;"><span>${esc(d.split(':')[0])}</span><span style="font-weight: 700;">${esc(d.split(':')[1])}</span></li>`).join('')}
                     </ul>
                 </div>
 
@@ -1816,7 +1868,7 @@ const UI = {
                 </div>
 
                 <div style="text-align: center; font-size: 0.85rem; color: var(--color-text-muted); border-top: 1px solid var(--color-border); padding-top: 1rem;">
-                    <p>Received by: <strong>${officer}</strong></p>
+                    <p>Received by: <strong>${esc(officer)}</strong></p>
                     <p style="margin-top: 0.5rem;">This is a computer-generated receipt and cannot be altered.</p>
                 </div>
 
@@ -1846,7 +1898,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('ledger-class-select');
         select.innerHTML = '<option value="">-- Select a Class --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name} (${getDepartment(cls.name)})</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)} (${getDepartment(cls.name)})</option>`; });
     },
 
     onLedgerClassChange() {
@@ -1854,11 +1906,11 @@ const UI = {
         const listContainer = document.getElementById('school-fees-ledger-list');
         const searchContainer = document.getElementById('ledger-search-container');
         const searchInput = document.getElementById('ledger-student-search');
-        if (!classId) { 
-            listContainer.style.display = 'none'; 
+        if (!classId) {
+            listContainer.style.display = 'none';
             searchContainer.style.display = 'none';
             searchInput.value = '';
-            return; 
+            return;
         }
         searchContainer.style.display = 'block';
         searchInput.value = '';
@@ -1867,7 +1919,7 @@ const UI = {
         if (!cls) return;
         const feeTypes = Store.get('school_fee_types') || [];
         const payments = Store.get('student_fee_payments') || [];
-        const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name));
+        const sortedStudents = [...(cls.students || [])].sort((a, b) => a.name.localeCompare(b.name));
         let html = '';
         sortedStudents.forEach(student => {
             let totalExpected = 0, totalPaid = 0, totalOutstanding = 0;
@@ -1881,7 +1933,7 @@ const UI = {
                 totalOutstanding += outstanding;
                 const status = outstanding === 0 && paidForFee > 0 ? '✅' : (paidForFee > 0 ? '⚠️' : '❌');
                 feeBreakdownHtml += `<div style="display: flex; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid var(--color-border); font-size: 0.9rem;">
-                    <span>${status} ${fee.name}</span>
+                    <span>${status} ${esc(fee.name)}</span>
                     <span style="font-weight: 600;">GHS ${(paidForFee / 100).toFixed(2)} / GHS ${(fee.amount / 100).toFixed(2)}</span>
                 </div>`;
             });
@@ -1891,7 +1943,7 @@ const UI = {
                 historyHtml = '<div style="margin-top: 1rem; padding-top: 1rem; border-top: 2px solid var(--color-border);"><strong style="font-size: 0.85rem; color: var(--color-text-muted);">PAYMENT HISTORY:</strong>';
                 studentPayments.forEach(p => {
                     const feeType = feeTypes.find(f => f.id === p.feeId);
-                    historyHtml += `<div style="font-size: 0.85rem; padding: 0.5rem 0; color: var(--color-text-main);">📅 ${p.date} ${p.time} | <strong>${feeType ? feeType.name : 'Fee'}</strong> via ${p.method} | <span style="color: var(--color-accent); font-weight: 700;">+GHS ${(p.amount / 100).toFixed(2)}</span></div>`;
+                    historyHtml += `<div style="font-size: 0.85rem; padding: 0.5rem 0; color: var(--color-text-main);">📅 ${p.date} ${p.time} | <strong>${feeType ? esc(feeType.name) : 'Fee'}</strong> via ${esc(p.method)} | <span style="color: var(--color-accent); font-weight: 700;">+GHS ${(p.amount / 100).toFixed(2)}</span></div>`;
                 });
                 historyHtml += '</div>';
             }
@@ -1899,7 +1951,7 @@ const UI = {
             html += `<details class="report-accordion ledger-student-row" data-student-name="${student.name.toLowerCase()}" style="margin-bottom: 1rem;">
                 <summary class="report-summary" style="padding: 1rem;">
                     <div style="display: flex; justify-content: space-between; width: 100%; align-items: center;">
-                        <strong>${student.name}</strong>
+                        <strong>${esc(student.name)}</strong>
                         <span style="font-size: 0.9rem; color: ${outstandingColor}; font-weight: 700;">Outstanding: GHS ${(totalOutstanding / 100).toFixed(2)}</span>
                     </div>
                 </summary>
@@ -1928,12 +1980,12 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('report-class-select');
         select.innerHTML = '<option value="">-- Select a Class to View Debtors --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)}</option>`; });
         const feeTypes = Store.get('school_fee_types') || [];
         const payments = Store.get('student_fee_payments') || [];
         let totalExpected = 0, totalCollected = 0;
         classes.forEach(cls => {
-            cls.students.forEach(student => {
+            (cls.students || []).forEach(student => {
                 feeTypes.forEach(fee => {
                     totalExpected += fee.amount;
                     const studentPayments = payments.filter(p => p.studentId === student.id && p.feeId === fee.id);
@@ -1958,7 +2010,7 @@ const UI = {
         if (!cls) return;
         const feeTypes = Store.get('school_fee_types') || [];
         const payments = Store.get('student_fee_payments') || [];
-        const debtors = cls.students.map(student => {
+        const debtors = (cls.students || []).map(student => {
             let studentExpected = 0, studentPaid = 0;
             feeTypes.forEach(fee => {
                 studentExpected += fee.amount;
@@ -1974,7 +2026,7 @@ const UI = {
         let html = '';
         debtors.forEach(s => {
             html += `<div class="settings-row">
-                <div><strong style="color: var(--color-primary);">${s.name}</strong></div>
+                <div><strong style="color: var(--color-primary);">${esc(s.name)}</strong></div>
                 <div style="text-align: right;">
                     <div style="font-size: 0.85rem; color: var(--color-text-muted);">Expected: GHS ${(s.expected / 100).toFixed(2)} | Paid: GHS ${(s.paid / 100).toFixed(2)}</div>
                     <div style="font-weight: 700; color: var(--color-danger); font-size: 1.1rem;">Owes: GHS ${(s.outstanding / 100).toFixed(2)}</div>
@@ -2007,8 +2059,8 @@ const UI = {
             html += `
                 <div class="subject-card">
                     <div class="subject-header">
-                        <span class="subject-name">${subject.name}</span>
-                        <span class="subject-class">${subject.className}</span>
+                        <span class="subject-name">${esc(subject.name)}</span>
+                        <span class="subject-class">${esc(subject.className)}</span>
                     </div>
                     <div class="subject-actions">
                         <button class="btn-edit-subject" onclick="UI.editSubject('${subject.id}')">✏️ Edit</button>
@@ -2027,7 +2079,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('subject-class-select');
         select.innerHTML = '<option value="">-- Select Class --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)}</option>`; });
         document.getElementById('subject-modal').style.display = 'flex';
     },
 
@@ -2041,9 +2093,9 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('subject-class-select');
         select.innerHTML = '<option value="">-- Select Class --</option>';
-        classes.forEach(cls => { 
+        classes.forEach(cls => {
             const selected = cls.id === subject.classId ? 'selected' : '';
-            select.innerHTML += `<option value="${cls.id}" ${selected}>${cls.name}</option>`; 
+            select.innerHTML += `<option value="${cls.id}" ${selected}>${esc(cls.name)}</option>`;
         });
         document.getElementById('subject-modal').style.display = 'flex';
     },
@@ -2099,7 +2151,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const select = document.getElementById('assess-class-select');
         select.innerHTML = '<option value="">-- Select Class --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)}</option>`; });
     },
 
     onAssessClassChange() {
@@ -2111,7 +2163,7 @@ const UI = {
         const subjects = Store.get('assessment_subjects') || [];
         const classSubjects = subjects.filter(s => s.classId === classId);
         classSubjects.forEach(subj => {
-            subjectSelect.innerHTML += `<option value="${subj.id}">${subj.name}</option>`;
+            subjectSelect.innerHTML += `<option value="${subj.id}">${esc(subj.name)}</option>`;
         });
     },
 
@@ -2136,8 +2188,8 @@ const UI = {
 
         const scores = Store.get('assessment_scores') || [];
 
-        const boys = cls.students.filter(s => !s.gender || s.gender === 'boy').sort((a, b) => a.name.localeCompare(b.name));
-        const girls = cls.students.filter(s => s.gender === 'girl').sort((a, b) => a.name.localeCompare(b.name));
+        const boys = (cls.students || []).filter(s => !s.gender || s.gender === 'boy').sort((a, b) => a.name.localeCompare(b.name));
+        const girls = (cls.students || []).filter(s => s.gender === 'girl').sort((a, b) => a.name.localeCompare(b.name));
         const sortedStudents = [...boys, ...girls];
 
         if (sortedStudents.length === 0) {
@@ -2148,7 +2200,7 @@ const UI = {
 
         let html = `<table class="cumulative-table"><thead><tr><th>Assessment Component</th><th>Max</th>`;
         sortedStudents.forEach(student => {
-            html += `<th>${student.name}<br><span style="font-size:0.7rem; font-weight:normal;">${!student.gender || student.gender === 'boy' ? '👦' : '👧'}</span></th>`;
+            html += `<th>${esc(student.name)}<br><span style="font-size:0.7rem; font-weight:normal;">${!student.gender || student.gender === 'boy' ? '👦' : '👧'}</span></th>`;
         });
         html += `</tr></thead><tbody>`;
 
@@ -2211,7 +2263,7 @@ const UI = {
 
         document.getElementById('cumulative-record-table-wrapper').innerHTML = html;
         document.getElementById('assess-cumulative-record-container').style.display = 'block';
-        
+
         this.calculateStudentRow(subjectId);
     },
 
@@ -2224,7 +2276,7 @@ const UI = {
             const comp = input.dataset.comp;
             let val = parseFloat(input.value);
             if (isNaN(val) || val < 0) val = 0;
-            
+
             const max = parseInt(input.getAttribute('max'));
             if (val > max) { val = max; input.value = max; }
 
@@ -2243,7 +2295,7 @@ const UI = {
             document.getElementById(`cell-sba50-${studentId}`).textContent = sba50.toFixed(1);
             document.getElementById(`cell-exam50-${studentId}`).textContent = exam50.toFixed(1);
             document.getElementById(`cell-overall-${studentId}`).textContent = overall.toFixed(1);
-            
+
             studentOverallScores.push({ studentId, overall });
         }
 
@@ -2288,11 +2340,11 @@ const UI = {
         document.getElementById('assess-report-student-select-group').style.display = 'none';
         document.getElementById('assess-report-student-select').innerHTML = '<option value="">-- Select Student --</option>';
         document.getElementById('assess-report-card-preview').style.display = 'none';
-        
+
         const classes = Store.get('classes') || [];
         const select = document.getElementById('assess-report-class-select');
         select.innerHTML = '<option value="">-- Select Class --</option>';
-        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${cls.name}</option>`; });
+        classes.forEach(cls => { select.innerHTML += `<option value="${cls.id}">${esc(cls.name)}</option>`; });
     },
 
     onAssessReportClassChange() {
@@ -2300,30 +2352,30 @@ const UI = {
         const studentSelect = document.getElementById('assess-report-student-select');
         const studentGroup = document.getElementById('assess-report-student-select-group');
         const preview = document.getElementById('assess-report-card-preview');
-        
+
         preview.style.display = 'none';
         studentSelect.innerHTML = '<option value="">-- Select Student --</option>';
-        
-        if (!classId) { 
-            studentGroup.style.display = 'none'; 
-            return; 
+
+        if (!classId) {
+            studentGroup.style.display = 'none';
+            return;
         }
-        
+
         studentGroup.style.display = 'block';
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-        
-        const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name));
+
+        const sortedStudents = [...(cls.students || [])].sort((a, b) => a.name.localeCompare(b.name));
         sortedStudents.forEach(student => {
-            studentSelect.innerHTML += `<option value="${student.id}">${student.name}</option>`;
+            studentSelect.innerHTML += `<option value="${student.id}">${esc(student.name)}</option>`;
         });
     },
 
     onReportStudentChange() {
         const studentId = document.getElementById('assess-report-student-select').value;
         const classId = document.getElementById('assess-report-class-select').value;
-        
+
         if (!studentId || !classId) {
             document.getElementById('assess-report-card-preview').style.display = 'none';
             return;
@@ -2335,7 +2387,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-        const student = cls.students.find(s => s.id === studentId);
+        const student = (cls.students || []).find(s => s.id === studentId);
         if (!student) return;
 
         const subjects = Store.get('assessment_subjects') || [];
@@ -2351,7 +2403,7 @@ const UI = {
                 const ct2 = sScores.find(x => x.component === 'ct2')?.score || 0;
                 const pw = sScores.find(x => x.component === 'pw')?.score || 0;
                 const exam = sScores.find(x => x.component === 'exam')?.score || 0;
-                
+
                 const sTotalSBA = ct1 + gw + ct2 + pw;
                 const sSba50 = (sTotalSBA / 60) * 50;
                 const sExam50 = (exam / 100) * 50;
@@ -2375,7 +2427,7 @@ const UI = {
         let subjectRows = '';
         classSubjects.forEach(subject => {
             const studentScores = scores.filter(s => s.studentId === studentId && s.subjectId === subject.id);
-            
+
             const ct1 = studentScores.find(s => s.component === 'ct1')?.score || 0;
             const gw = studentScores.find(s => s.component === 'gw')?.score || 0;
             const ct2 = studentScores.find(s => s.component === 'ct2')?.score || 0;
@@ -2396,7 +2448,7 @@ const UI = {
                 const sExam = sScores.find(x=>x.component==='exam')?.score || 0;
                 return ((sTotalSBA/60)*50) + ((sExam/100)*50);
             }).sort((a,b) => b-a);
-            
+
             const pos = allStudentOveralls.indexOf(overall) + 1;
             const posSuffix = pos === 1 ? 'st' : pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th';
 
@@ -2490,7 +2542,7 @@ const UI = {
                             <div class="report-remarks-label">HEADTEACHER'S REMARK</div>
                             <div class="report-remarks-text" contenteditable="true">[Enter headteacher's remark]</div>
                         </div>
-                        
+
                         <div class="report-remarks-item">
                             <div class="report-remarks-label">ARREARS</div>
                             <div class="report-remarks-text" contenteditable="true">GHS [Enter Arrears]</div>
@@ -2500,7 +2552,7 @@ const UI = {
                             <div class="report-remarks-text" contenteditable="true">GHS [Enter Total]</div>
                         </div>
                     </div>
-                    
+
                     <div class="report-signature-section">
                         <div class="report-signature-box">
                             <div class="signature-line"></div>
@@ -2524,7 +2576,7 @@ const UI = {
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-        const student = cls.students.find(s => s.id === studentId);
+        const student = (cls.students || []).find(s => s.id === studentId);
         if (!student) return;
 
         const card = document.querySelector('#assess-report-card-preview .report-card');
@@ -2580,4 +2632,4 @@ const UI = {
     }
 };
 
-window.UI = UI;              // ← exposes UI to window for the sync engine
+window.UI = UI;              // exposes UI to window for the sync engine
