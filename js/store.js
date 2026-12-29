@@ -16,7 +16,6 @@ const Store = {
             console.log("Classes:", this.get('classes'));
             return;
         }
-
         // Fresh device: consult the cloud BEFORE creating anything
         if (window.Sync) {
             Sync.whenReady().then(() => {

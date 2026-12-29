@@ -31,8 +31,7 @@ const Auth = {
         Store.set('admin_user', { username, passwordHash: hashedPassword, recoveryHash: hashedRecovery, role: 'admin' });
     },
     async login(username, password, role) {
-        // SAFE cloud refresh: pull the latest accounts before checking credentials.
-        // Guarded + capped at 2.5s so login NEVER breaks or hangs (even offline).
+        // SAFE cloud refresh: pull latest accounts before checking credentials (capped 2.5s)
         if (window.Sync && Sync.db && typeof Sync.forceRefresh === 'function') {
             try {
                 await Promise.race([
@@ -44,32 +43,18 @@ const Auth = {
                 console.warn("⚠️ Cloud refresh skipped, using local data:", err);
             }
         }
-
         const hashedInput = await this.hashString(password);
-
-        // Check admin account
         if (role === 'admin') {
             const adminData = Store.get('admin_user');
-            if (adminData && adminData.username === username && hashedInput === adminData.passwordHash) {
-                return true;
-            }
+            if (adminData && adminData.username === username && hashedInput === adminData.passwordHash) return true;
         }
-
-        // Check cashier account (legacy single cashier)
         if (role === 'cashier') {
             const cashierData = Store.get('cashier_user');
-            if (cashierData && cashierData.username === username && hashedInput === cashierData.passwordHash) {
-                return true;
-            }
+            if (cashierData && cashierData.username === username && hashedInput === cashierData.passwordHash) return true;
         }
-
-        // Check synced users array (multi-role staff system)
         const users = Store.get('users') || [];
         const user = users.find(u => u.username === username && u.role === role && !u.disabled);
-        if (user && hashedInput === user.passwordHash) {
-            return true;
-        }
-
+        if (user && hashedInput === user.passwordHash) return true;
         return false;
     }
 };
@@ -88,40 +73,26 @@ function esc(s) {
 }
 
 // ==========================================
-// DETERMINISTIC PDF PIPELINE (html2canvas + jsPDF directly)
+// DETERMINISTIC PDF PIPELINE
 // ==========================================
 function renderToPdf(el, filename, cssWidthPx, ignoreButtons) {
     const w = cssWidthPx || el.offsetWidth || 794;
     const h = el.scrollHeight || el.offsetHeight || 1123;
-
     return html2canvas(el, {
-        scale: 2,
-        useCORS: true,
-        allowTaint: true,
-        logging: false,
-        backgroundColor: '#ffffff',
-        scrollX: 0,
-        scrollY: 0,
-        x: 0,
-        y: 0,
-        width: w,
-        height: h,
-        windowWidth: w,
-        windowHeight: Math.max(h + 100, 1200),
+        scale: 2, useCORS: true, allowTaint: true, logging: false,
+        backgroundColor: '#ffffff', scrollX: 0, scrollY: 0, x: 0, y: 0,
+        width: w, height: h, windowWidth: w, windowHeight: Math.max(h + 100, 1200),
         ignoreElements: (node) => !!ignoreButtons && node.tagName === 'BUTTON'
     }).then(canvas => {
         const JsPDFCtor = (window.jspdf && window.jspdf.jsPDF) ? window.jspdf.jsPDF : null;
         if (!JsPDFCtor) throw new Error('jsPDF library not loaded');
-
         const pdf = new JsPDFCtor({ unit: 'mm', format: 'a4', orientation: 'portrait' });
         const pageW = 210, pageH = 297;
         const imgW = pageW;
         const imgH = (canvas.height * imgW) / canvas.width;
         const imgData = canvas.toDataURL('image/jpeg', 0.95);
-
         let heightLeft = imgH;
         let position = 0;
-
         pdf.addImage(imgData, 'JPEG', 0, position, imgW, imgH);
         heightLeft -= pageH;
         while (heightLeft > 0.5) {
@@ -136,15 +107,12 @@ function renderToPdf(el, filename, cssWidthPx, ignoreButtons) {
 
 function generatePDFFromHtml(htmlString, filename) {
     window.scrollTo(0, 0);
-
     const host = document.createElement('div');
     host.setAttribute('data-pdf-host', 'true');
     host.style.cssText = 'position:absolute;left:0;top:0;width:794px;background:#ffffff;z-index:-1;opacity:0;pointer-events:none;';
     host.innerHTML = htmlString;
     document.body.appendChild(host);
-
     const target = host.firstElementChild;
-
     setTimeout(() => {
         renderToPdf(target, filename, 794, false).then(() => {
             if (host.parentNode) document.body.removeChild(host);
@@ -178,45 +146,24 @@ function buildReportCardPDFHtml(d) {
   .pdf-loc-row { display: flex; justify-content: center; gap: 20px; margin-bottom: 15px; }
   .pdf-loc-item { font-size: 12px; font-weight: 600; border-bottom: 1px dotted #777; padding-bottom: 2px; min-width: 150px; text-align: center; }
   .pdf-title { font-size: 16px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; border-bottom: 2px solid #000; padding-bottom: 5px; margin-top: 10px; display: inline-block; }
-
-  .pdf-info-grid {
-    display: grid;
-    grid-template-columns: 33% 33% 34%;
-    gap: 10px 15px;
-    margin-bottom: 20px;
-    font-size: 13px;
-    line-height: 1.6;
-    width: 100%;
-  }
+  .pdf-info-grid { display: grid; grid-template-columns: 33% 33% 34%; gap: 10px 15px; margin-bottom: 20px; font-size: 13px; line-height: 1.6; width: 100%; }
   .pdf-info-item { display: flex; align-items: baseline; width: 100%; }
   .pdf-lbl { font-weight: 700; margin-right: 5px; white-space: nowrap; flex-shrink: 0; }
   .pdf-val { border-bottom: 1px dotted #777; flex-grow: 1; padding-left: 5px; min-width: 0; word-break: break-word; }
-
   .pdf-subjects { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 12px; table-layout: fixed; }
   .pdf-subjects th, .pdf-subjects td { border: 1px solid #000; padding: 6px 4px; text-align: center; vertical-align: middle; overflow: hidden; word-wrap: break-word; }
   .pdf-subjects th { background: #f0f0f0; font-weight: 800; font-size: 11px; text-transform: uppercase; }
-
-  .col-subj { width: 25%; }
-  .col-sba { width: 12%; }
-  .col-exam { width: 12%; }
-  .col-tot { width: 13%; }
-  .col-grad { width: 10%; }
-  .col-rem { width: 18%; }
-  .col-pos { width: 10%; }
-
+  .col-subj { width: 25%; } .col-sba { width: 12%; } .col-exam { width: 12%; } .col-tot { width: 13%; } .col-grad { width: 10%; } .col-rem { width: 18%; } .col-pos { width: 10%; }
   .pdf-subjects td:first-child { text-align: left; padding-left: 8px; font-weight: 600; }
-
   .pdf-remarks-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 30px; font-size: 12px; width: 100%; }
   .pdf-remark-box { display: flex; flex-direction: column; width: 100%; }
   .pdf-remark-full { grid-column: span 2; }
   .pdf-r-lbl { font-weight: 800; font-size: 10px; text-transform: uppercase; margin-bottom: 4px; color: #333; }
   .pdf-r-val { border-bottom: 1px dotted #777; min-height: 20px; padding: 2px 0; width: 100%; }
-
   .pdf-sig-area { position: absolute; bottom: 40px; right: 40px; text-align: center; }
   .pdf-sig-line { width: 220px; border-bottom: 2px solid #000; margin-bottom: 5px; height: 40px; }
   .pdf-sig-cap { font-size: 11px; font-weight: 700; text-transform: uppercase; }
 </style>
-
   <div class="pdf-header">
     <img src="images/Mount-Zion-Royal-Complex-Crest.png" alt="logo" class="pdf-logo">
     <div class="pdf-school-name">MOUNT ZION ROYAL COMPLEX</div>
@@ -226,88 +173,33 @@ function buildReportCardPDFHtml(d) {
     </div>
     <div class="pdf-title">LEARNER'S ASSESSMENT REPORT</div>
   </div>
-
   <div class="pdf-info-grid">
     <div class="pdf-info-item"><span class="pdf-lbl">Name:</span> <span class="pdf-val">${esc(d.name)}</span></div>
     <div class="pdf-info-item"><span class="pdf-lbl">Class:</span> <span class="pdf-val">${esc(d.cls)}</span></div>
     <div class="pdf-info-item"><span class="pdf-lbl">Position:</span> <span class="pdf-val">${esc(d.position)}</span></div>
-
     <div class="pdf-info-item"><span class="pdf-lbl">Dept:</span> <span class="pdf-val">${esc(d.department)}</span></div>
     <div class="pdf-info-item"><span class="pdf-lbl">Roll:</span> <span class="pdf-val">${esc(d.roll)}</span></div>
     <div class="pdf-info-item"><span class="pdf-lbl">Year:</span> <span class="pdf-val">2026</span></div>
-
     <div class="pdf-info-item"><span class="pdf-lbl">Term:</span> <span class="pdf-val">1st Term</span></div>
     <div class="pdf-info-item"><span class="pdf-lbl">Date:</span> <span class="pdf-val">${esc(d.date)}</span></div>
     <div class="pdf-info-item"><span class="pdf-lbl">Next Term:</span> <span class="pdf-val">${esc(d.nextTerm)}</span></div>
   </div>
-
   <table class="pdf-subjects">
-    <colgroup>
-        <col class="col-subj">
-        <col class="col-sba">
-        <col class="col-exam">
-        <col class="col-tot">
-        <col class="col-grad">
-        <col class="col-rem">
-        <col class="col-pos">
-    </colgroup>
-    <thead>
-      <tr>
-        <th>SUBJECT</th>
-        <th>SBA (50%)</th>
-        <th>EXAM (50%)</th>
-        <th>TOTAL (100)</th>
-        <th>GRADE</th>
-        <th>REMARK</th>
-        <th>POS</th>
-      </tr>
-    </thead>
+    <colgroup><col class="col-subj"><col class="col-sba"><col class="col-exam"><col class="col-tot"><col class="col-grad"><col class="col-rem"><col class="col-pos"></colgroup>
+    <thead><tr><th>SUBJECT</th><th>SBA (50%)</th><th>EXAM (50%)</th><th>TOTAL (100)</th><th>GRADE</th><th>REMARK</th><th>POS</th></tr></thead>
     <tbody>${d.subjectRows}</tbody>
   </table>
-
   <div class="pdf-remarks-grid">
-    <div class="pdf-remark-box">
-        <div class="pdf-r-lbl">ATTENDANCE</div>
-        <div class="pdf-r-val">${esc(d.attendance)}</div>
-    </div>
-    <div class="pdf-remark-box">
-        <div class="pdf-r-lbl">TALENTS & INTEREST</div>
-        <div class="pdf-r-val">${esc(d.talents)}</div>
-    </div>
-
-    <div class="pdf-remark-box">
-        <div class="pdf-r-lbl">CONDUCT</div>
-        <div class="pdf-r-val">${esc(d.conduct)}</div>
-    </div>
-    <div class="pdf-remark-box">
-        <div class="pdf-r-lbl">NEXT TERM'S FEES</div>
-        <div class="pdf-r-val">${esc(d.nextFees)}</div>
-    </div>
-
-    <div class="pdf-remark-box pdf-remark-full">
-        <div class="pdf-r-lbl">CLASS TEACHER'S REMARK</div>
-        <div class="pdf-r-val">${esc(d.teacherRemark)}</div>
-    </div>
-
-    <div class="pdf-remark-box pdf-remark-full">
-        <div class="pdf-r-lbl">HEADTEACHER'S REMARK</div>
-        <div class="pdf-r-val">${esc(d.headRemark)}</div>
-    </div>
-
-    <div class="pdf-remark-box">
-        <div class="pdf-r-lbl">ARREARS</div>
-        <div class="pdf-r-val">${esc(d.arrears)}</div>
-    </div>
-    <div class="pdf-remark-box">
-        <div class="pdf-r-lbl">TOTAL</div>
-        <div class="pdf-r-val">${esc(d.total)}</div>
-    </div>
+    <div class="pdf-remark-box"><div class="pdf-r-lbl">ATTENDANCE</div><div class="pdf-r-val">${esc(d.attendance)}</div></div>
+    <div class="pdf-remark-box"><div class="pdf-r-lbl">TALENTS & INTEREST</div><div class="pdf-r-val">${esc(d.talents)}</div></div>
+    <div class="pdf-remark-box"><div class="pdf-r-lbl">CONDUCT</div><div class="pdf-r-val">${esc(d.conduct)}</div></div>
+    <div class="pdf-remark-box"><div class="pdf-r-lbl">NEXT TERM'S FEES</div><div class="pdf-r-val">${esc(d.nextFees)}</div></div>
+    <div class="pdf-remark-box pdf-remark-full"><div class="pdf-r-lbl">CLASS TEACHER'S REMARK</div><div class="pdf-r-val">${esc(d.teacherRemark)}</div></div>
+    <div class="pdf-remark-box pdf-remark-full"><div class="pdf-r-lbl">HEADTEACHER'S REMARK</div><div class="pdf-r-val">${esc(d.headRemark)}</div></div>
+    <div class="pdf-remark-box"><div class="pdf-r-lbl">ARREARS</div><div class="pdf-r-val">${esc(d.arrears)}</div></div>
+    <div class="pdf-remark-box"><div class="pdf-r-lbl">TOTAL</div><div class="pdf-r-val">${esc(d.total)}</div></div>
   </div>
-
-  <div class="pdf-sig-area">
-    <div class="pdf-sig-line"></div>
-    <div class="pdf-sig-cap">HEADTEACHER'S SIGNATURE & STAMP</div>
-  </div>
+  <div class="pdf-sig-area"><div class="pdf-sig-line"></div><div class="pdf-sig-cap">HEADTEACHER'S SIGNATURE & STAMP</div></div>
 </div>`;
 }
 
@@ -337,15 +229,10 @@ const UI = {
         this.pendingConfirmCallback = callback;
         document.getElementById('confirm-modal').style.display = 'flex';
     },
-
     handleConfirmOk() {
         document.getElementById('confirm-modal').style.display = 'none';
-        if (this.pendingConfirmCallback) {
-            this.pendingConfirmCallback();
-            this.pendingConfirmCallback = null;
-        }
+        if (this.pendingConfirmCallback) { this.pendingConfirmCallback(); this.pendingConfirmCallback = null; }
     },
-
     handleConfirmCancel() {
         document.getElementById('confirm-modal').style.display = 'none';
         this.pendingConfirmCallback = null;
@@ -355,11 +242,7 @@ const UI = {
         document.getElementById('factory-reset-input').value = '';
         document.getElementById('factory-reset-modal').style.display = 'flex';
     },
-
-    closeFactoryResetModal() {
-        document.getElementById('factory-reset-modal').style.display = 'none';
-    },
-
+    closeFactoryResetModal() { document.getElementById('factory-reset-modal').style.display = 'none'; },
     confirmFactoryReset() {
         const input = document.getElementById('factory-reset-input').value.trim().toUpperCase();
         if (input === 'RESET') {
@@ -379,7 +262,6 @@ const UI = {
         document.getElementById('sidebar').classList.add('active');
         document.getElementById('sidebar-overlay').classList.add('active');
     },
-
     closeSidebar() {
         document.getElementById('sidebar').classList.remove('active');
         document.getElementById('sidebar-overlay').classList.remove('active');
@@ -388,14 +270,9 @@ const UI = {
     navigateToModule(moduleName) {
         this.closeSidebar();
         const screens = ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
-        screens.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.style.display = 'none';
-        });
-
+        screens.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
         const links = document.querySelectorAll('.sidebar-link');
         links.forEach(link => link.classList.remove('active'));
-
         if (moduleName === 'feeding-fee') {
             document.getElementById('dashboard-screen').style.display = 'block';
             this.renderDashboard();
@@ -423,17 +300,12 @@ const UI = {
 
     navigateTo(screenId, pushHistory = true) {
         const screens = ['setup-screen', 'login-screen', 'dashboard-screen', 'class-portal-screen', 'admin-settings-screen', 'forgot-password-screen'];
-        screens.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.style.display = 'none';
-        });
+        screens.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
         const target = document.getElementById(screenId);
         if (target) target.style.display = 'block';
         if (pushHistory && screenId !== this.currentScreen) {
             const stateData = { screen: screenId };
-            if (screenId === 'class-portal-screen' && this.currentClassId) {
-                stateData.classId = this.currentClassId;
-            }
+            if (screenId === 'class-portal-screen' && this.currentClassId) stateData.classId = this.currentClassId;
             history.pushState(stateData, '', `#${screenId}`);
         }
         this.currentScreen = screenId;
@@ -459,8 +331,7 @@ const UI = {
     },
 
     init() {
-        // Wait for the first cloud sync before choosing a screen
-        // (fixes "Create Admin" appearing on new devices)
+        // Wait for first cloud sync before choosing a screen (fixes "Create Admin" on new devices)
         if (window.Sync && !Sync.ready && !Sync.waited) {
             Sync.waited = true;
             Sync.whenReady().then(() => this.init());
@@ -482,23 +353,13 @@ const UI = {
             if (hash === 'admin-settings-screen') targetScreen = 'admin-settings-screen';
             else if (hash === 'class-portal-screen') {
                 const savedClassId = sessionStorage.getItem('currentClassId');
-                if (savedClassId) {
-                    this.currentClassId = savedClassId;
-                    targetScreen = 'class-portal-screen';
-                }
+                if (savedClassId) { this.currentClassId = savedClassId; targetScreen = 'class-portal-screen'; }
             }
             this.navigateTo(targetScreen, false);
             const links = document.querySelectorAll('.sidebar-link');
-            if (targetScreen === 'dashboard-screen') {
-                this.renderDashboard();
-                if (links[0]) links[0].classList.add('active');
-            } else if (targetScreen === 'class-portal-screen') {
-                this.renderClassPortal(this.currentClassId, '');
-            } else if (targetScreen === 'admin-settings-screen') {
-                this.renderAdminSettings();
-                this.renderReportsList();
-                if (links[4]) links[4].classList.add('active');
-            }
+            if (targetScreen === 'dashboard-screen') { this.renderDashboard(); if (links[0]) links[0].classList.add('active'); }
+            else if (targetScreen === 'class-portal-screen') { this.renderClassPortal(this.currentClassId, ''); }
+            else if (targetScreen === 'admin-settings-screen') { this.renderAdminSettings(); this.renderReportsList(); if (links[4]) links[4].classList.add('active'); }
         } else {
             this.navigateTo('login-screen');
             this.toggleForgotPasswordLink();
@@ -521,7 +382,6 @@ const UI = {
 
     async completeSetup() {
         if (!document.getElementById('recovery-confirm').checked) { alert("You must confirm that you have written down the recovery phrase."); return; }
-        // Safety: never overwrite an existing cloud admin account
         if (window.Sync && Sync.db) {
             try {
                 const cloudAdmin = await Sync.col().doc('admin_user').get();
@@ -570,7 +430,7 @@ const UI = {
         }
         const adminData = Store.get('admin_user');
         if (!adminData || !adminData.recoveryHash) {
-            alert("⚠️ No recovery phrase found for this account.\n\nThis may be an older account created before the recovery system was added. Please contact technical support.");
+            alert("⚠️ No recovery phrase found for this account.\n\nPlease contact technical support.");
             return;
         }
         this.navigateTo('forgot-password-screen');
@@ -590,18 +450,10 @@ const UI = {
     async verifyRecoveryPhrase() {
         const input = document.getElementById('recovery-phrase-input').value.trim();
         const errorMsg = document.getElementById('recovery-error');
-        if (!input) {
-            errorMsg.textContent = "Please enter your recovery phrase.";
-            errorMsg.style.display = 'block';
-            return;
-        }
+        if (!input) { errorMsg.textContent = "Please enter your recovery phrase."; errorMsg.style.display = 'block'; return; }
         const cleanedPhrase = input.toLowerCase().replace(/\d+\./g, '').replace(/\s+/g, ' ').trim();
         const words = cleanedPhrase.split(' ').filter(w => w.length > 0);
-        if (words.length !== 6) {
-            errorMsg.textContent = `Please enter exactly 6 words. You entered ${words.length}.`;
-            errorMsg.style.display = 'block';
-            return;
-        }
+        if (words.length !== 6) { errorMsg.textContent = `Please enter exactly 6 words. You entered ${words.length}.`; errorMsg.style.display = 'block'; return; }
         const hashedInput = await Auth.hashString(words.join(' '));
         const adminData = Store.get('admin_user');
         if (hashedInput !== adminData.recoveryHash) {
@@ -631,7 +483,7 @@ const UI = {
     },
 
     // ==========================================
-    // FEEDING FEE DASHBOARD (cloud-reconciled roster)
+    // FEEDING FEE DASHBOARD (cloud-reconciled board)
     // ==========================================
     renderDashboard() {
         const today = new Date();
@@ -735,7 +587,6 @@ const UI = {
                     badgeHTML = `<span class="status-badge status-exempt">Not Paying</span>`;
                     actionHTML = `<button class="btn-icon btn-undo" onclick="UI.resetStatus('${classId}', '${student.id}')" title="Reset to Unpaid">↩️</button>`;
                 }
-
                 htmlContent += `
                     <div class="student-row">
                         <div class="student-info"><span class="student-name">${esc(student.name)}</span>${badgeHTML}</div>
@@ -786,7 +637,6 @@ const UI = {
                 masterCls.students = masterCls.students.filter(s => s.id !== studentId);
                 Store.set('classes', classes);
             }
-
             const dateStr = this.getLocalDateStr();
             const roster = Store.get(`roster_${dateStr}`);
             if (roster) {
@@ -796,10 +646,8 @@ const UI = {
                     Store.set(`roster_${dateStr}`, roster);
                 }
             }
-
             const searchVal = document.getElementById('student-search') ? document.getElementById('student-search').value : '';
             this.renderClassPortal(classId, searchVal);
-
             alert("✅ Student permanently removed from all active portals.");
         });
     },
@@ -810,16 +658,13 @@ const UI = {
         const name = nameInput.value.trim();
         const gender = genderInput ? genderInput.value : 'boy';
         if (!name) return alert("Please enter a student name.");
-
         const dateStr = this.getLocalDateStr();
         let roster = Store.get(`roster_${dateStr}`);
         if (!roster) roster = this.syncRosterWithClasses();
         const cls = roster.find(c => c.classId === this.currentClassId);
         if (!cls) return alert("Class not found. Please go back and open the class again.");
-
         const masterClasses = Store.get('classes') || [];
         const masterClass = masterClasses.find(c => c.id === this.currentClassId);
-
         const newStudent = {
             id: `student_${Date.now()}`,
             name: name,
@@ -828,15 +673,12 @@ const UI = {
             status: 'unpaid',
             time: null
         };
-
         cls.students.push(newStudent);
         Store.set(`roster_${dateStr}`, roster);
-
         if (masterClass) {
             masterClass.students.push({ id: newStudent.id, name: newStudent.name, gender: newStudent.gender, fee: newStudent.fee });
             Store.set('classes', masterClasses);
         }
-
         nameInput.value = '';
         document.getElementById('student-search').value = '';
         this.renderClassPortal(this.currentClassId, '');
@@ -845,10 +687,7 @@ const UI = {
     openAdminSettings() {
         this.closeSidebar();
         const screens = ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen'];
-        screens.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.style.display = 'none';
-        });
+        screens.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
         document.getElementById('admin-settings-screen').style.display = 'block';
         this.renderAdminSettings();
         this.renderReportsList();
@@ -957,12 +796,8 @@ const UI = {
     pushAllDataToCloud() {
         const self = this;
         const start = Date.now();
-
         const tryPush = () => {
-            if (window.Sync && Sync.db) {
-                self._doPushAll();
-                return;
-            }
+            if (window.Sync && Sync.db) { self._doPushAll(); return; }
             if (Date.now() - start > 10000) {
                 let reason;
                 if (!window.Sync) reason = "sync.js is not loaded (check index.html script tags / clear browser cache).";
@@ -972,7 +807,6 @@ const UI = {
             }
             setTimeout(tryPush, 500);
         };
-
         tryPush();
     },
 
@@ -988,17 +822,11 @@ const UI = {
             let pushedCount = 0;
             keysToSync.forEach(key => {
                 const value = Store.get(key);
-                if (value !== null && value !== undefined) {
-                    Sync.push(key, value);
-                    pushedCount++;
-                }
+                if (value !== null && value !== undefined) { Sync.push(key, value); pushedCount++; }
             });
             const dateStr = this.getLocalDateStr();
             const roster = Store.get(`roster_${dateStr}`);
-            if (roster) {
-                Sync.push(`roster_${dateStr}`, roster);
-                pushedCount++;
-            }
+            if (roster) { Sync.push(`roster_${dateStr}`, roster); pushedCount++; }
             alert(`✅ Successfully pushed ${pushedCount} data items to the cloud!\n\nAll devices will now see your students, classes, and staff accounts.`);
         });
     },
@@ -1010,12 +838,9 @@ const UI = {
         Sync.forceRefresh().then(() => {
             this.syncRosterWithClasses();
             alert("✅ Successfully downloaded the latest data from the cloud!\n\nAll cashier accounts, students and settings are now up to date on this device.");
-            if (this.currentScreen === 'admin-settings-screen') {
-                this.renderAdminSettings();
-                this.renderReportsList();
-            } else if (this.currentScreen === 'dashboard-screen') {
-                this.renderDashboard();
-            } else if (this.currentScreen === 'class-portal-screen') {
+            if (this.currentScreen === 'admin-settings-screen') { this.renderAdminSettings(); this.renderReportsList(); }
+            else if (this.currentScreen === 'dashboard-screen') { this.renderDashboard(); }
+            else if (this.currentScreen === 'class-portal-screen') {
                 const q = document.getElementById('student-search');
                 this.renderClassPortal(this.currentClassId, q ? q.value : '');
             }
@@ -1027,7 +852,6 @@ const UI = {
 
     onRemoteUpdate(key) {
         if (key === 'current_session') return;
-        // If the cloud admin arrives while we're stuck on Setup, jump to Login
         if (key === 'admin_user' && this.currentScreen === 'setup-screen') {
             this.navigateTo('login-screen');
             this.toggleForgotPasswordLink();
@@ -1051,12 +875,16 @@ const UI = {
     },
 
     // ==========================================
-    // SINGLE SOURCE OF TRUTH: master classes → daily roster
+    // SINGLE SOURCE OF TRUTH: synced classes → daily roster
     // ==========================================
     syncRosterWithClasses() {
         const dateStr = this.getLocalDateStr();
         const classes = Store.get('classes') || [];
         const existing = Store.get(`roster_${dateStr}`);
+        const stamp = (k) => {
+            if (!window.Sync) return 0;
+            return Math.max(Sync.lastPush[k] || 0, Sync.lastRemote[k] || 0);
+        };
         if (!existing) {
             const fresh = classes.map(cls => ({
                 classId: cls.id, className: cls.name, fee: cls.fee,
@@ -1065,6 +893,9 @@ const UI = {
             Store.set(`roster_${dateStr}`, fresh);
             return fresh;
         }
+        // If the cloud roster is fresher than our class list, trust the roster
+        // (prevents a stale local class list from overwriting newer cloud payments)
+        if (stamp(`roster_${dateStr}`) > stamp('classes')) return existing;
         let changed = existing.length !== classes.length;
         const next = classes.map(cls => {
             const prev = existing.find(r => r.classId === cls.id);
@@ -1078,10 +909,7 @@ const UI = {
                 students.some((s, i) => !prevStudents[i] || prevStudents[i].id !== s.id)) changed = true;
             return { classId: cls.id, className: cls.name, fee: cls.fee, students };
         });
-        if (changed) {
-            Store.set(`roster_${dateStr}`, next);
-            return next;
-        }
+        if (changed) { Store.set(`roster_${dateStr}`, next); return next; }
         return existing;
     },
 
@@ -1258,7 +1086,6 @@ const UI = {
         document.getElementById('toiletry-required').value = '1';
         document.getElementById('toiletry-modal').style.display = 'flex';
     },
-
     closeToiletryModal() { document.getElementById('toiletry-modal').style.display = 'none'; },
 
     saveToiletryItem() {
@@ -1297,7 +1124,6 @@ const UI = {
         const saveBtn = document.getElementById('save-checklist-btn');
         const searchContainer = document.getElementById('toiletry-search-container');
         const searchInput = document.getElementById('toiletry-checklist-search');
-
         if (searchInput) searchInput.value = '';
         if (!classId) {
             listContainer.style.display = 'none';
@@ -1305,7 +1131,6 @@ const UI = {
             if (searchContainer) searchContainer.style.display = 'none';
             return;
         }
-
         const required = Store.get('toiletries_required') || [];
         if (required.length === 0) {
             listContainer.innerHTML = '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">Please add required items first.</div>';
@@ -1314,11 +1139,8 @@ const UI = {
             if (searchContainer) searchContainer.style.display = 'none';
             return;
         }
-
-        const dateStr = this.getLocalDateStr();
         const roster = this.syncRosterWithClasses();
         const cls = roster.find(c => c.classId === classId);
-
         if (!cls || cls.students.length === 0) {
             listContainer.innerHTML = '<div style="padding: 2rem; text-align: center; color: var(--color-text-muted);">No students in this class today.</div>';
             listContainer.style.display = 'block';
@@ -1326,17 +1148,15 @@ const UI = {
             if (searchContainer) searchContainer.style.display = 'none';
             return;
         }
-
+        const dateStr = this.getLocalDateStr();
         const sortedStudents = [...cls.students].sort((a, b) => a.name.localeCompare(b.name));
         const existingRecords = Store.get('toiletries_checklist') || [];
         const todayRecord = existingRecords.find(rec => rec.date === dateStr && rec.classId === classId);
-
         let html = '';
         sortedStudents.forEach(student => {
             let itemsHtml = '';
             const safeStudentNameAttr = student.name.toLowerCase().replace(/"/g, '&quot;').replace(/'/g, '&#39;');
             const safeDisplayName = esc(student.name);
-
             required.forEach(item => {
                 let isSelected = false;
                 if (todayRecord) {
@@ -1344,10 +1164,8 @@ const UI = {
                     if (savedStudent && savedStudent.items.includes(item.id)) isSelected = true;
                 }
                 const selectedClass = isSelected ? 'selected' : '';
-                const safeItemName = esc(item.name);
-                itemsHtml += `<button class="item-toggle ${selectedClass}" onclick="UI.toggleToiletryItem(this, '${student.id}', '${item.id}')" data-student="${student.id}" data-item="${item.id}">${safeItemName}</button>`;
+                itemsHtml += `<button class="item-toggle ${selectedClass}" onclick="UI.toggleToiletryItem(this, '${student.id}', '${item.id}')" data-student="${student.id}" data-item="${item.id}">${esc(item.name)}</button>`;
             });
-
             let statusBadge = '';
             if (todayRecord) {
                 const savedStudent = todayRecord.students.find(s => s.id === student.id);
@@ -1357,13 +1175,11 @@ const UI = {
                     statusBadge = `<span style="color: #f59e0b; font-size: 0.8rem; font-weight: 700; margin-left: 0.5rem;">⚠️ Partial</span>`;
                 }
             }
-
             html += `<div class="checklist-row" data-student-name="${safeStudentNameAttr}">
                 <span class="checklist-student">${safeDisplayName} ${statusBadge}</span>
                 <div class="checklist-items">${itemsHtml}</div>
             </div>`;
         });
-
         listContainer.innerHTML = html;
         listContainer.style.display = 'block';
         saveBtn.style.display = 'block';
@@ -1379,9 +1195,7 @@ const UI = {
         });
     },
 
-    toggleToiletryItem(btn, studentId, itemId) {
-        btn.classList.toggle('selected');
-    },
+    toggleToiletryItem(btn, studentId, itemId) { btn.classList.toggle('selected'); },
 
     saveToiletriesChecklist() {
         const classId = document.getElementById('toiletry-checklist-class').value;
@@ -1390,20 +1204,14 @@ const UI = {
         const roster = Store.get(`roster_${dateStr}`);
         const cls = roster ? roster.find(c => c.classId === classId) : null;
         if (!cls) return alert("No roster found for this class today.");
-
         const studentRecords = [];
         let totalCheckedCount = 0;
-
         cls.students.forEach(student => {
             const studentItems = [];
             const toggles = document.querySelectorAll(`.item-toggle[data-student="${student.id}"].selected`);
-            toggles.forEach(toggle => {
-                studentItems.push(toggle.dataset.item);
-                totalCheckedCount++;
-            });
+            toggles.forEach(toggle => { studentItems.push(toggle.dataset.item); totalCheckedCount++; });
             studentRecords.push({ id: student.id, name: student.name, items: studentItems });
         });
-
         if (totalCheckedCount === 0) {
             return this.showConfirm("No items have been checked. Save an empty checklist?", () => {
                 this._saveChecklistRecord(classId, studentRecords);
@@ -1417,11 +1225,9 @@ const UI = {
         const dateStr = this.getLocalDateStr();
         const timeStr = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
         const className = document.getElementById('toiletry-checklist-class').options[document.getElementById('toiletry-checklist-class').selectedIndex].text;
-
         const filteredRecords = records.filter(rec => !(rec.date === dateStr && rec.classId === classId));
         filteredRecords.unshift({ id: Date.now(), date: dateStr, time: timeStr, classId: classId, className: className, students: studentRecords });
         Store.set('toiletries_checklist', filteredRecords);
-
         alert("✅ Checklist saved successfully!");
         this.switchToiletriesTab('compliance');
     },
@@ -1439,7 +1245,6 @@ const UI = {
             const students = rec.students || [];
             let completeCount = 0, missingCount = 0;
             const missingList = [];
-
             students.forEach(student => {
                 const broughtItems = student.items || [];
                 const missingItems = [];
@@ -1449,7 +1254,6 @@ const UI = {
                 if (missingItems.length === 0) completeCount++;
                 else { missingCount++; missingList.push({ name: student.name, missing: missingItems }); }
             });
-
             let tableRows = '';
             students.forEach(student => {
                 const broughtItems = student.items || [];
@@ -1460,7 +1264,6 @@ const UI = {
                 const statusHTML = missingItems.length === 0 ? '<span class="status-complete">✅ Complete</span>' : `<span class="status-missing">⚠️ Missing: ${esc(missingItems.join(', '))}</span>`;
                 tableRows += `<tr><td style="font-weight: 500; white-space: nowrap;">${esc(student.name)}</td><td>${statusHTML}</td></tr>`;
             });
-
             html += `<details class="report-accordion">
                 <summary class="report-summary">
                     <span>📅 ${rec.date} - ${esc(rec.className)}</span>
@@ -1685,8 +1488,7 @@ const UI = {
                     <div class="payment-summary-item"><div class="payment-summary-label">Outstanding</div><div class="payment-summary-value outstanding">GHS ${(totalOutstanding / 100).toFixed(2)}</div></div>
                 </div>
                 <button class="btn-record-payment" onclick="UI.showRecordPaymentModal('${student.id}', '${cls.id}')">💵 Record Payment</button>
-            </div>
-        `;
+            </div>`;
         document.getElementById('school-fees-payment-details').innerHTML = html;
         document.getElementById('school-fees-payment-details').style.display = 'block';
     },
@@ -1754,8 +1556,7 @@ const UI = {
                     <button onclick="UI.closeRecordPaymentModal()" class="btn" style="background: #f1f5f9; color: var(--color-text-main); flex: 1;">Cancel</button>
                     <button onclick="UI.confirmRecordPayment('${studentId}', '${classId}')" class="btn btn-primary" style="flex: 1;">💾 Save & Issue Receipt</button>
                 </div>
-            </div>
-        `;
+            </div>`;
         modal.style.display = 'flex';
     },
 
@@ -1830,11 +1631,9 @@ const UI = {
         if (!cls) return;
         const student = cls.students.find(s => s.id === studentId);
         if (!student) return;
-
         const department = getDepartment(cls.name);
         const officer = this.currentSession ? this.currentSession.username : 'Unknown';
         const receiptId = 'RCT-' + Date.now().toString().slice(-6);
-
         const html = `
             <div id="fee-receipt-content" style="background: white; padding: 2rem; border-radius: var(--radius-lg); max-width: 500px; width: 90%; box-shadow: var(--shadow-lg); font-family: 'Segoe UI', sans-serif;">
                 <div style="text-align: center; border-bottom: 2px solid var(--color-primary); padding-bottom: 1rem; margin-bottom: 1.5rem;">
@@ -1842,43 +1641,35 @@ const UI = {
                     <h2 style="color: var(--color-primary); margin: 0; font-size: 1.5rem;">MOUNT ZION ROYAL COMPLEX</h2>
                     <p style="color: var(--color-text-muted); margin: 5px 0 0 0; font-size: 0.9rem;">Official Fee Receipt</p>
                 </div>
-
                 <div style="display: flex; justify-content: space-between; margin-bottom: 1.5rem; font-size: 0.9rem;">
                     <div><strong>Receipt #:</strong> ${receiptId}</div>
                     <div><strong>Date:</strong> ${dateStr}</div>
                 </div>
-
                 <div style="background: var(--color-bg); padding: 1rem; border-radius: var(--radius-md); margin-bottom: 1.5rem;">
                     <div style="margin-bottom: 0.5rem;"><strong>Student:</strong> ${esc(student.name)}</div>
                     <div style="margin-bottom: 0.5rem;"><strong>Class:</strong> ${esc(cls.name)}</div>
                     <div style="margin-bottom: 0.5rem;"><strong>Department:</strong> ${department}</div>
                     <div><strong>Payment Method:</strong> ${esc(method)}</div>
                 </div>
-
                 <div style="margin-bottom: 1.5rem;">
                     <strong style="display: block; margin-bottom: 0.5rem;">Fees Paid:</strong>
                     <ul style="list-style: none; padding: 0; margin: 0;">
                         ${paymentDetails.map(d => `<li style="padding: 0.5rem 0; border-bottom: 1px dashed var(--color-border); display: flex; justify-content: space-between;"><span>${esc(d.split(':')[0])}</span><span style="font-weight: 700;">${esc(d.split(':')[1])}</span></li>`).join('')}
                     </ul>
                 </div>
-
                 <div style="background: var(--color-primary); color: white; padding: 1rem; border-radius: var(--radius-md); text-align: center; margin-bottom: 1.5rem;">
                     <div style="font-size: 0.9rem; opacity: 0.9;">Total Amount Paid</div>
                     <div style="font-size: 1.5rem; font-weight: 800;">GHS ${(totalAmountPesewas / 100).toFixed(2)}</div>
                 </div>
-
                 <div style="text-align: center; font-size: 0.85rem; color: var(--color-text-muted); border-top: 1px solid var(--color-border); padding-top: 1rem;">
                     <p>Received by: <strong>${esc(officer)}</strong></p>
                     <p style="margin-top: 0.5rem;">This is a computer-generated receipt and cannot be altered.</p>
                 </div>
-
                 <div style="display: flex; gap: 1rem; margin-top: 1.5rem;">
                     <button onclick="UI.closeReportModal()" class="btn" style="background: #f1f5f9; color: var(--color-text-main); flex: 1;">Close</button>
                     <button onclick="UI.downloadFeeReceipt('${receiptId}')" class="btn btn-primary" style="flex: 1;">📄 Download PDF</button>
                 </div>
-            </div>
-        `;
-
+            </div>`;
         document.getElementById('report-content').innerHTML = html;
         document.getElementById('report-modal').style.display = 'flex';
     },
@@ -2066,8 +1857,7 @@ const UI = {
                         <button class="btn-edit-subject" onclick="UI.editSubject('${subject.id}')">✏️ Edit</button>
                         <button class="btn-delete-subject" onclick="UI.deleteSubject('${subject.id}')">🗑️ Delete</button>
                     </div>
-                </div>
-            `;
+                </div>`;
         });
         container.innerHTML = html;
     },
@@ -2119,12 +1909,9 @@ const UI = {
             { name: 'Project Work', maxScore: 10 }
         ];
         const examMaxScore = 100;
-
         if (editId) {
             const index = subjects.findIndex(s => s.id === editId);
-            if (index !== -1) {
-                subjects[index] = { ...subjects[index], name, classId, className: cls.name, sbaComponents, examMaxScore };
-            }
+            if (index !== -1) subjects[index] = { ...subjects[index], name, classId, className: cls.name, sbaComponents, examMaxScore };
         } else {
             subjects.push({ id: 'subj_' + Date.now(), name, classId, className: cls.name, sbaComponents, examMaxScore });
         }
@@ -2147,7 +1934,6 @@ const UI = {
         document.getElementById('assess-subject-select').value = '';
         document.getElementById('assess-cumulative-record-container').style.display = 'none';
         document.getElementById('cumulative-record-table-wrapper').innerHTML = '';
-
         const classes = Store.get('classes') || [];
         const select = document.getElementById('assess-class-select');
         select.innerHTML = '<option value="">-- Select Class --</option>';
@@ -2162,149 +1948,106 @@ const UI = {
         if (!classId) return;
         const subjects = Store.get('assessment_subjects') || [];
         const classSubjects = subjects.filter(s => s.classId === classId);
-        classSubjects.forEach(subj => {
-            subjectSelect.innerHTML += `<option value="${subj.id}">${esc(subj.name)}</option>`;
-        });
+        classSubjects.forEach(subj => { subjectSelect.innerHTML += `<option value="${subj.id}">${esc(subj.name)}</option>`; });
     },
 
     onAssessSubjectChange() {
         const subjectId = document.getElementById('assess-subject-select').value;
         const classId = document.getElementById('assess-class-select').value;
-        if (subjectId && classId) {
-            this.renderCumulativeRecord(classId, subjectId);
-        } else {
-            document.getElementById('assess-cumulative-record-container').style.display = 'none';
-        }
+        if (subjectId && classId) this.renderCumulativeRecord(classId, subjectId);
+        else document.getElementById('assess-cumulative-record-container').style.display = 'none';
     },
 
     renderCumulativeRecord(classId, subjectId) {
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-
         const subjects = Store.get('assessment_subjects') || [];
         const subject = subjects.find(s => s.id === subjectId);
         if (!subject) return;
-
         const scores = Store.get('assessment_scores') || [];
-
         const boys = (cls.students || []).filter(s => !s.gender || s.gender === 'boy').sort((a, b) => a.name.localeCompare(b.name));
         const girls = (cls.students || []).filter(s => s.gender === 'girl').sort((a, b) => a.name.localeCompare(b.name));
         const sortedStudents = [...boys, ...girls];
-
         if (sortedStudents.length === 0) {
             document.getElementById('cumulative-record-table-wrapper').innerHTML = '<p style="padding: 1rem; text-align: center;">No students in this class.</p>';
             document.getElementById('assess-cumulative-record-container').style.display = 'block';
             return;
         }
-
         let html = `<table class="cumulative-table"><thead><tr><th>Assessment Component</th><th>Max</th>`;
         sortedStudents.forEach(student => {
             html += `<th>${esc(student.name)}<br><span style="font-size:0.7rem; font-weight:normal;">${!student.gender || student.gender === 'boy' ? '👦' : '👧'}</span></th>`;
         });
         html += `</tr></thead><tbody>`;
-
         const getScore = (studentId, component) => {
             const s = scores.find(sc => sc.studentId === studentId && sc.subjectId === subjectId && sc.component === component);
             return s ? s.score : '';
         };
-
         html += `<tr><td>Class Test 1</td><td>20</td>`;
-        sortedStudents.forEach(s => {
-            html += `<td><input type="number" class="score-raw-input" id="ct1-${s.id}" data-student="${s.id}" data-comp="ct1" max="20" value="${getScore(s.id, 'ct1')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`;
-        });
+        sortedStudents.forEach(s => { html += `<td><input type="number" class="score-raw-input" id="ct1-${s.id}" data-student="${s.id}" data-comp="ct1" max="20" value="${getScore(s.id, 'ct1')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`; });
         html += `</tr>`;
-
         html += `<tr><td>Group Work</td><td>10</td>`;
-        sortedStudents.forEach(s => {
-            html += `<td><input type="number" class="score-raw-input" id="gw-${s.id}" data-student="${s.id}" data-comp="gw" max="10" value="${getScore(s.id, 'gw')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`;
-        });
+        sortedStudents.forEach(s => { html += `<td><input type="number" class="score-raw-input" id="gw-${s.id}" data-student="${s.id}" data-comp="gw" max="10" value="${getScore(s.id, 'gw')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`; });
         html += `</tr>`;
-
         html += `<tr><td>Class Test 2</td><td>20</td>`;
-        sortedStudents.forEach(s => {
-            html += `<td><input type="number" class="score-raw-input" id="ct2-${s.id}" data-student="${s.id}" data-comp="ct2" max="20" value="${getScore(s.id, 'ct2')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`;
-        });
+        sortedStudents.forEach(s => { html += `<td><input type="number" class="score-raw-input" id="ct2-${s.id}" data-student="${s.id}" data-comp="ct2" max="20" value="${getScore(s.id, 'ct2')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`; });
         html += `</tr>`;
-
         html += `<tr><td>Project Work</td><td>10</td>`;
-        sortedStudents.forEach(s => {
-            html += `<td><input type="number" class="score-raw-input" id="pw-${s.id}" data-student="${s.id}" data-comp="pw" max="10" value="${getScore(s.id, 'pw')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`;
-        });
+        sortedStudents.forEach(s => { html += `<td><input type="number" class="score-raw-input" id="pw-${s.id}" data-student="${s.id}" data-comp="pw" max="10" value="${getScore(s.id, 'pw')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`; });
         html += `</tr>`;
-
         html += `<tr class="row-total-sba"><td>Total SBA</td><td>60</td>`;
         sortedStudents.forEach(s => { html += `<td id="cell-total-sba-${s.id}" class="cell-calculated">0</td>`; });
         html += `</tr>`;
-
         html += `<tr class="row-sba-50"><td>SBA (50%)</td><td>50</td>`;
         sortedStudents.forEach(s => { html += `<td id="cell-sba50-${s.id}" class="cell-calculated">0</td>`; });
         html += `</tr>`;
-
         html += `<tr><td>Exam Score</td><td>100</td>`;
-        sortedStudents.forEach(s => {
-            html += `<td><input type="number" class="score-raw-input" id="exam-${s.id}" data-student="${s.id}" data-comp="exam" max="100" value="${getScore(s.id, 'exam')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`;
-        });
+        sortedStudents.forEach(s => { html += `<td><input type="number" class="score-raw-input" id="exam-${s.id}" data-student="${s.id}" data-comp="exam" max="100" value="${getScore(s.id, 'exam')}" oninput="UI.calculateStudentRow('${subjectId}')"></td>`; });
         html += `</tr>`;
-
         html += `<tr class="row-exam-50"><td>Exam (50%)</td><td>50</td>`;
         sortedStudents.forEach(s => { html += `<td id="cell-exam50-${s.id}" class="cell-calculated">0</td>`; });
         html += `</tr>`;
-
         html += `<tr class="row-overall"><td>Overall Score</td><td>100</td>`;
         sortedStudents.forEach(s => { html += `<td id="cell-overall-${s.id}" class="cell-calculated">0</td>`; });
         html += `</tr>`;
-
         html += `<tr class="row-position"><td>Position</td><td>-</td>`;
         sortedStudents.forEach(s => { html += `<td id="cell-position-${s.id}" class="cell-position">-</td>`; });
         html += `</tr>`;
-
         html += `</tbody></table>`;
-
         document.getElementById('cumulative-record-table-wrapper').innerHTML = html;
         document.getElementById('assess-cumulative-record-container').style.display = 'block';
-
         this.calculateStudentRow(subjectId);
     },
 
     calculateStudentRow(subjectId) {
         const inputs = document.querySelectorAll('.score-raw-input');
         const studentScores = {};
-
         inputs.forEach(input => {
             const studentId = input.dataset.student;
             const comp = input.dataset.comp;
             let val = parseFloat(input.value);
             if (isNaN(val) || val < 0) val = 0;
-
             const max = parseInt(input.getAttribute('max'));
             if (val > max) { val = max; input.value = max; }
-
             if (!studentScores[studentId]) studentScores[studentId] = { ct1: 0, gw: 0, ct2: 0, pw: 0, exam: 0 };
             studentScores[studentId][comp] = val;
         });
-
         let studentOverallScores = [];
         for (const [studentId, scores] of Object.entries(studentScores)) {
             const totalSBA = scores.ct1 + scores.gw + scores.ct2 + scores.pw;
             const sba50 = (totalSBA / 60) * 50;
             const exam50 = (scores.exam / 100) * 50;
             const overall = sba50 + exam50;
-
             document.getElementById(`cell-total-sba-${studentId}`).textContent = totalSBA;
             document.getElementById(`cell-sba50-${studentId}`).textContent = sba50.toFixed(1);
             document.getElementById(`cell-exam50-${studentId}`).textContent = exam50.toFixed(1);
             document.getElementById(`cell-overall-${studentId}`).textContent = overall.toFixed(1);
-
             studentOverallScores.push({ studentId, overall });
         }
-
         studentOverallScores.sort((a, b) => b.overall - a.overall);
         let currentRank = 1;
         for (let i = 0; i < studentOverallScores.length; i++) {
-            if (i > 0 && studentOverallScores[i].overall < studentOverallScores[i-1].overall) {
-                currentRank = i + 1;
-            }
+            if (i > 0 && studentOverallScores[i].overall < studentOverallScores[i-1].overall) currentRank = i + 1;
             const suffix = currentRank === 1 ? 'st' : currentRank === 2 ? 'nd' : currentRank === 3 ? 'rd' : 'th';
             document.getElementById(`cell-position-${studentOverallScores[i].studentId}`).textContent = `${currentRank}${suffix}`;
         }
@@ -2315,9 +2058,7 @@ const UI = {
         const scores = Store.get('assessment_scores') || [];
         const subjectId = document.getElementById('assess-subject-select').value;
         let savedCount = 0;
-
         const filteredScores = scores.filter(s => s.subjectId !== subjectId);
-
         inputs.forEach(input => {
             const studentId = input.dataset.student;
             const comp = input.dataset.comp;
@@ -2330,7 +2071,6 @@ const UI = {
                 savedCount++;
             }
         });
-
         Store.set('assessment_scores', filteredScores);
         alert(`✅ Saved ${savedCount} score entries successfully!`);
     },
@@ -2340,7 +2080,6 @@ const UI = {
         document.getElementById('assess-report-student-select-group').style.display = 'none';
         document.getElementById('assess-report-student-select').innerHTML = '<option value="">-- Select Student --</option>';
         document.getElementById('assess-report-card-preview').style.display = 'none';
-
         const classes = Store.get('classes') || [];
         const select = document.getElementById('assess-report-class-select');
         select.innerHTML = '<option value="">-- Select Class --</option>';
@@ -2352,34 +2091,21 @@ const UI = {
         const studentSelect = document.getElementById('assess-report-student-select');
         const studentGroup = document.getElementById('assess-report-student-select-group');
         const preview = document.getElementById('assess-report-card-preview');
-
         preview.style.display = 'none';
         studentSelect.innerHTML = '<option value="">-- Select Student --</option>';
-
-        if (!classId) {
-            studentGroup.style.display = 'none';
-            return;
-        }
-
+        if (!classId) { studentGroup.style.display = 'none'; return; }
         studentGroup.style.display = 'block';
         const classes = Store.get('classes') || [];
         const cls = classes.find(c => c.id === classId);
         if (!cls) return;
-
         const sortedStudents = [...(cls.students || [])].sort((a, b) => a.name.localeCompare(b.name));
-        sortedStudents.forEach(student => {
-            studentSelect.innerHTML += `<option value="${student.id}">${esc(student.name)}</option>`;
-        });
+        sortedStudents.forEach(student => { studentSelect.innerHTML += `<option value="${student.id}">${esc(student.name)}</option>`; });
     },
 
     onReportStudentChange() {
         const studentId = document.getElementById('assess-report-student-select').value;
         const classId = document.getElementById('assess-report-class-select').value;
-
-        if (!studentId || !classId) {
-            document.getElementById('assess-report-card-preview').style.display = 'none';
-            return;
-        }
+        if (!studentId || !classId) { document.getElementById('assess-report-card-preview').style.display = 'none'; return; }
         this.generateReportCard(studentId, classId);
     },
 
@@ -2389,11 +2115,9 @@ const UI = {
         if (!cls) return;
         const student = (cls.students || []).find(s => s.id === studentId);
         if (!student) return;
-
         const subjects = Store.get('assessment_subjects') || [];
         const scores = Store.get('assessment_scores') || [];
         const classSubjects = subjects.filter(s => s.classId === classId);
-
         const studentTotals = cls.students.map(s => {
             let studentTotalScore = 0;
             classSubjects.forEach(subject => {
@@ -2403,7 +2127,6 @@ const UI = {
                 const ct2 = sScores.find(x => x.component === 'ct2')?.score || 0;
                 const pw = sScores.find(x => x.component === 'pw')?.score || 0;
                 const exam = sScores.find(x => x.component === 'exam')?.score || 0;
-
                 const sTotalSBA = ct1 + gw + ct2 + pw;
                 const sSba50 = (sTotalSBA / 60) * 50;
                 const sExam50 = (exam / 100) * 50;
@@ -2411,47 +2134,35 @@ const UI = {
             });
             return { id: s.id, name: s.name, totalScore: studentTotalScore };
         });
-
         studentTotals.sort((a, b) => b.totalScore - a.totalScore);
-
         let overallPosition = 1;
         for (let i = 0; i < studentTotals.length; i++) {
-            if (studentTotals[i].id === studentId) {
-                overallPosition = i + 1;
-                break;
-            }
+            if (studentTotals[i].id === studentId) { overallPosition = i + 1; break; }
         }
         const suffix = overallPosition === 1 ? 'st' : overallPosition === 2 ? 'nd' : overallPosition === 3 ? 'rd' : 'th';
         const positionString = `${overallPosition}${suffix}`;
-
         let subjectRows = '';
         classSubjects.forEach(subject => {
             const studentScores = scores.filter(s => s.studentId === studentId && s.subjectId === subject.id);
-
             const ct1 = studentScores.find(s => s.component === 'ct1')?.score || 0;
             const gw = studentScores.find(s => s.component === 'gw')?.score || 0;
             const ct2 = studentScores.find(s => s.component === 'ct2')?.score || 0;
             const pw = studentScores.find(s => s.component === 'pw')?.score || 0;
             const exam = studentScores.find(s => s.component === 'exam')?.score || 0;
-
             const totalSBA = ct1 + gw + ct2 + pw;
             const sba50 = (totalSBA / 60) * 50;
             const exam50 = (exam / 100) * 50;
             const overall = sba50 + exam50;
-
             const grade = this.calculateGrade(overall);
             const remark = this.getRemark(grade);
-
             const allStudentOveralls = cls.students.map(s => {
                 const sScores = scores.filter(sc => sc.studentId === s.id && sc.subjectId === subject.id);
                 const sTotalSBA = (sScores.find(x=>x.component==='ct1')?.score||0) + (sScores.find(x=>x.component==='gw')?.score||0) + (sScores.find(x=>x.component==='ct2')?.score||0) + (sScores.find(x=>x.component==='pw')?.score||0);
                 const sExam = sScores.find(x=>x.component==='exam')?.score || 0;
                 return ((sTotalSBA/60)*50) + ((sExam/100)*50);
             }).sort((a,b) => b-a);
-
             const pos = allStudentOveralls.indexOf(overall) + 1;
             const posSuffix = pos === 1 ? 'st' : pos === 2 ? 'nd' : pos === 3 ? 'rd' : 'th';
-
             subjectRows += `
                 <tr>
                     <td>${esc(subject.name)}</td>
@@ -2461,12 +2172,9 @@ const UI = {
                     <td>${grade}</td>
                     <td>${esc(remark)}</td>
                     <td>${pos}${posSuffix}</td>
-                </tr>
-            `;
+                </tr>`;
         });
-
         this.lastReportPDF = { subjectRows: subjectRows, positionString: positionString };
-
         const html = `
             <div class="report-card">
                 <div class="report-card-header">
@@ -2476,7 +2184,6 @@ const UI = {
                     <div class="report-school-info" contenteditable="true">REGION: [Enter Region]</div>
                     <div class="report-title" style="border-bottom: 1px solid #000000; margin: 3px 0; padding-bottom: 2px;">LEARNER'S ASSESSMENT REPORT</div>
                 </div>
-
                 <table class="report-info-table">
                     <tr>
                         <td><span class="report-info-label">Name:</span> <span class="report-info-value" contenteditable="true">${esc(student.name)}</span></td>
@@ -2494,7 +2201,6 @@ const UI = {
                         <td><span class="report-info-label">Next Term:</span> <span class="report-info-value" contenteditable="true">[Enter Date]</span></td>
                     </tr>
                 </table>
-
                 <table class="report-subjects-table">
                     <thead>
                         <tr>
@@ -2509,65 +2215,28 @@ const UI = {
                     </thead>
                     <tbody>${subjectRows}</tbody>
                 </table>
-
                 <div class="report-bottom-section" style="margin-top: 5px;">
                     <div class="report-remarks-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem;">
-                        <div class="report-remarks-item">
-                            <div class="report-remarks-label">ATTENDANCE</div>
-                            <div class="report-remarks-text" contenteditable="true">Days Present: ___ / ___</div>
+                        <div class="report-remarks-item"><div class="report-remarks-label">ATTENDANCE</div><div class="report-remarks-text" contenteditable="true">Days Present: ___ / ___</div></div>
+                        <div class="report-remarks-item"><div class="report-remarks-label">TALENTS & INTEREST</div><div class="report-remarks-text" contenteditable="true">[Enter talents]</div></div>
+                        <div class="report-remarks-item"><div class="report-remarks-label">CONDUCT</div>
+                            <select class="report-select"><option>Excellent</option><option>Very Good</option><option selected>Good</option><option>Fair</option><option>Needs Improvement</option></select>
                         </div>
-                        <div class="report-remarks-item">
-                            <div class="report-remarks-label">TALENTS & INTEREST</div>
-                            <div class="report-remarks-text" contenteditable="true">[Enter talents]</div>
-                        </div>
-                        <div class="report-remarks-item">
-                            <div class="report-remarks-label">CONDUCT</div>
-                            <select class="report-select">
-                                <option>Excellent</option>
-                                <option>Very Good</option>
-                                <option selected>Good</option>
-                                <option>Fair</option>
-                                <option>Needs Improvement</option>
-                            </select>
-                        </div>
-                        <div class="report-remarks-item">
-                            <div class="report-remarks-label">NEXT TERM'S FEES</div>
-                            <div class="report-remarks-text" contenteditable="true">GHS [Enter Amount]</div>
-                        </div>
-                        <div class="report-remarks-item" style="grid-column: span 2;">
-                            <div class="report-remarks-label">CLASS TEACHER'S REMARK</div>
-                            <div class="report-remarks-text" contenteditable="true">[Enter class teacher's remark]</div>
-                        </div>
-                        <div class="report-remarks-item" style="grid-column: span 2;">
-                            <div class="report-remarks-label">HEADTEACHER'S REMARK</div>
-                            <div class="report-remarks-text" contenteditable="true">[Enter headteacher's remark]</div>
-                        </div>
-
-                        <div class="report-remarks-item">
-                            <div class="report-remarks-label">ARREARS</div>
-                            <div class="report-remarks-text" contenteditable="true">GHS [Enter Arrears]</div>
-                        </div>
-                        <div class="report-remarks-item">
-                            <div class="report-remarks-label">TOTAL</div>
-                            <div class="report-remarks-text" contenteditable="true">GHS [Enter Total]</div>
-                        </div>
+                        <div class="report-remarks-item"><div class="report-remarks-label">NEXT TERM'S FEES</div><div class="report-remarks-text" contenteditable="true">GHS [Enter Amount]</div></div>
+                        <div class="report-remarks-item" style="grid-column: span 2;"><div class="report-remarks-label">CLASS TEACHER'S REMARK</div><div class="report-remarks-text" contenteditable="true">[Enter class teacher's remark]</div></div>
+                        <div class="report-remarks-item" style="grid-column: span 2;"><div class="report-remarks-label">HEADTEACHER'S REMARK</div><div class="report-remarks-text" contenteditable="true">[Enter headteacher's remark]</div></div>
+                        <div class="report-remarks-item"><div class="report-remarks-label">ARREARS</div><div class="report-remarks-text" contenteditable="true">GHS [Enter Arrears]</div></div>
+                        <div class="report-remarks-item"><div class="report-remarks-label">TOTAL</div><div class="report-remarks-text" contenteditable="true">GHS [Enter Total]</div></div>
                     </div>
-
                     <div class="report-signature-section">
-                        <div class="report-signature-box">
-                            <div class="signature-line"></div>
-                            <div class="report-info-label">HEADTEACHER'S SIGNATURE & STAMP</div>
-                        </div>
+                        <div class="report-signature-box"><div class="signature-line"></div><div class="report-info-label">HEADTEACHER'S SIGNATURE & STAMP</div></div>
                     </div>
                 </div>
-
                 <div style="display: flex; gap: 0.75rem; margin-top: 10px;">
                     <button class="btn-print-report" style="flex: 1;" onclick="UI.downloadReportCard('${student.id}', '${classId}')">⬇️ Download Report</button>
                     <button class="btn-print-report" style="flex: 1;" onclick="window.print()">🖨️ Print Report Card</button>
                 </div>
-            </div>
-        `;
-
+            </div>`;
         document.getElementById('assess-report-card-preview').innerHTML = html;
         document.getElementById('assess-report-card-preview').style.display = 'block';
     },
@@ -2578,17 +2247,11 @@ const UI = {
         if (!cls) return;
         const student = (cls.students || []).find(s => s.id === studentId);
         if (!student) return;
-
         const card = document.querySelector('#assess-report-card-preview .report-card');
-        if (!card || !this.lastReportPDF) {
-            alert("Please generate the report card first before downloading.");
-            return;
-        }
-
+        if (!card || !this.lastReportPDF) { alert("Please generate the report card first before downloading."); return; }
         const infoNodes = card.querySelectorAll('.report-school-info');
         const rt = card.querySelectorAll('.report-remarks-text');
         const conductSel = card.querySelector('.report-select');
-
         const data = {
             name: student.name,
             cls: cls.name,
@@ -2609,7 +2272,6 @@ const UI = {
             conduct: conductSel ? conductSel.value : 'Good',
             subjectRows: this.lastReportPDF.subjectRows
         };
-
         const pdfHtml = buildReportCardPDFHtml(data);
         generatePDFFromHtml(pdfHtml, `Report_Card_${student.name.replace(/\s+/g, '_')}.pdf`);
     },
@@ -2632,4 +2294,4 @@ const UI = {
     }
 };
 
-window.UI = UI;              // exposes UI to window for the sync engine
+window.UI = UI;
