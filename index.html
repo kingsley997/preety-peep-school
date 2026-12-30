@@ -42,25 +42,29 @@
             <h3>Navigation</h3>
             <button class="sidebar-close-btn" onclick="UI.closeSidebar()">✕</button>
         </div>
-                <nav class="sidebar-nav">
-            <a href="#" class="sidebar-link active" onclick="UI.navigateToModule('finance'); return false;">
-                <span class="sidebar-icon">💳</span><span class="sidebar-text">Finance</span>
-            </a>
-            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('feeding-fee'); return false;">
+        <!-- index.html — replace the whole <nav class="sidebar-nav">…</nav> with this (Exams sits after Assessment, before Finance) -->
+        <nav class="sidebar-nav">
+            <a href="#" class="sidebar-link" data-module="feeding-fee" onclick="UI.navigateToModule('feeding-fee'); return false;">
                 <span class="sidebar-icon">💰</span><span class="sidebar-text">Feeding Fee</span>
             </a>
-            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('assessment'); return false;">
+            <a href="#" class="sidebar-link" data-module="assessment" onclick="UI.navigateToModule('assessment'); return false;">
                 <span class="sidebar-icon">📝</span><span class="sidebar-text">Assessment</span>
+            </a>
+            <a href="#" class="sidebar-link" data-module="exams" onclick="UI.openExams(); return false;">
+                <span class="sidebar-icon">📄</span><span class="sidebar-text">Exams</span>
+            </a>
+            <a href="#" class="sidebar-link" data-module="finance" onclick="UI.navigateToModule('finance'); return false;">
+                <span class="sidebar-icon">💳</span><span class="sidebar-text">Finance</span>
             </a>
             <a href="https://sms.arkesel.com" target="_blank" rel="noopener noreferrer" class="sidebar-link" title="Open Arkesel Bulk SMS Platform"
                onclick="UI.closeSidebar(); window.open('https://sms.arkesel.com', '_blank', 'noopener'); return false;">
                 <span class="sidebar-icon">💬</span><span class="sidebar-text">SMS</span>
             </a>
-            <a href="#" class="sidebar-link" onclick="UI.navigateToModule('toiletries'); return false;">
+            <a href="#" class="sidebar-link" data-module="toiletries" onclick="UI.navigateToModule('toiletries'); return false;">
                 <span class="sidebar-icon">🧴</span><span class="sidebar-text">Toiletries</span>
             </a>
             <div class="sidebar-divider"></div>
-            <a href="#" class="sidebar-link" onclick="UI.openAdminSettings(); return false;">
+            <a href="#" class="sidebar-link" data-module="admin-settings" onclick="UI.openAdminSettings(); return false;">
                 <span class="sidebar-icon">⚙️</span><span class="sidebar-text">Settings</span>
             </a>
             <a href="#" class="sidebar-link" onclick="UI.logout(); return false;">
@@ -596,12 +600,13 @@
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
     
-    <!-- index.html — confirm this script order at the bottom (finance.js AFTER logic.js, BEFORE app.js) -->
+    <!-- index.html — script order at the bottom: exams.js AFTER finance.js, BEFORE app.js -->
     <script src="js/store.js"></script>
     <script src="js/sync.js"></script>
     <script src="js/seed.js"></script>
     <script src="js/logic.js"></script>
     <script src="js/finance.js"></script>
+    <script src="js/exams.js"></script>
     <script src="js/app.js"></script>
     <div id="toast-stack" aria-live="polite"></div>
 </body>
