@@ -1,7 +1,8 @@
-// js/sync.js — offline-first cloud sync engine (status-safe, single authority per key)
+// js/sync.js — offline-first cloud sync engine (session-safe, reset-safe)
 console.log("✅ sync.js loaded successfully!");
 
 const SYNC_SCHOOL_ID = 'school-main';
+const SESSION_KEY = 'current_session';
 
 const FIREBASE_CONFIG = {
     apiKey: "AIzaSyBt-BxV55ayGfHBdJCB0z9cAuVJF3ShWw8",
@@ -16,6 +17,7 @@ const Sync = {
     ready: false,
     waited: false,
     connected: false,
+    halted: false,
     db: null,
     suppress: false,
     lastPush: {},
@@ -44,6 +46,8 @@ const Sync = {
                         this.connected = true;
                         console.log("✅ Firebase connected. Sync active.");
                         this._notifyStatus();
+                        // Remove any legacy synced session so it can never resurrect a login.
+                        this.col().doc(SESSION_KEY).delete().catch(() => {});
                         this._subscribe();
                     })
                     .catch(err => {
@@ -86,10 +90,12 @@ const Sync = {
         if (!this.db) return this._setReady();
         console.log("📡 Subscribing to Firestore changes...");
         this.col().onSnapshot(snap => {
+            if (this.halted) return;
             const updatedKeys = [];
             snap.docChanges().forEach(ch => {
                 if (ch.type === 'removed') return;
                 const key = ch.doc.id;
+                if (key === SESSION_KEY) return; // sessions are device-private
                 const remote = ch.doc.data();
                 if (!remote || typeof remote.updatedAt !== 'number') return;
                 if (this.lastPush[key] && remote.updatedAt <= this.lastPush[key]) return;
@@ -119,7 +125,8 @@ const Sync = {
     },
 
     push(key, value) {
-        if (!this.db || this.suppress) return;
+        if (!this.db || this.suppress || this.halted) return;
+        if (key === SESSION_KEY) return; // never upload a login session
         clearTimeout(this.pending[key]);
         this.pending[key] = setTimeout(() => {
             const ts = Date.now();
@@ -139,6 +146,7 @@ const Sync = {
         if (!this.db) return Promise.resolve();
         return this.col().get().then(snap => {
             snap.forEach(doc => {
+                if (doc.id === SESSION_KEY) return;
                 const remote = doc.data();
                 if (!remote || typeof remote.updatedAt !== 'number') return;
                 if (this.lastPush[doc.id] && remote.updatedAt <= this.lastPush[doc.id]) return;
@@ -153,12 +161,12 @@ const Sync = {
     },
 
     wipeAll() {
-        if (!this.db) return;
-        this.col().get().then(snap => {
+        if (!this.db) return Promise.resolve();
+        return this.col().get().then(snap => {
             const batch = this.db.batch();
             snap.forEach(d => batch.delete(d.ref));
             return batch.commit();
-        }).catch(e => console.error('Sync wipe failed:', e));
+        });
     }
 };
 

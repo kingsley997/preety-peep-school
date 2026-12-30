@@ -334,19 +334,27 @@ const UI = {
         document.getElementById('factory-reset-modal').style.display = 'flex';
     },
     closeFactoryResetModal() { document.getElementById('factory-reset-modal').style.display = 'none'; },
-    confirmFactoryReset() {
+    // js/logic.js — REPLACE the entire existing confirmFactoryReset() function with this:
+    async confirmFactoryReset() {
         const input = document.getElementById('factory-reset-input').value.trim().toUpperCase();
-        if (input === 'RESET') {
-            localStorage.clear();
-            sessionStorage.clear();
-            if (window.Sync) Sync.wipeAll();
-            alert("System has been factory reset. Reloading...");
-            location.reload();
-        } else {
+        if (input !== 'RESET') {
             alert("⚠️ You must type exactly RESET to confirm.");
             document.getElementById('factory-reset-input').value = '';
             document.getElementById('factory-reset-input').focus();
+            return;
         }
+        // Freeze sync so nothing re-populates storage mid-reset.
+        if (window.Sync) Sync.halted = true;
+        localStorage.clear();
+        sessionStorage.clear();
+        this.currentSession = null;
+        try {
+            if (window.Sync && Sync.db) await Sync.wipeAll();
+        } catch (e) {
+            console.warn('Cloud wipe incomplete (offline?):', e);
+        }
+        alert("System has been factory reset. Reloading...");
+        location.reload();
     },
 
     openSidebar() {
@@ -523,13 +531,19 @@ const UI = {
         } else { errorMsg.style.display = 'block'; }
     },
 
+    // js/logic.js — REPLACE the entire existing logout() function with this:
     logout() {
         this.closeSidebar();
-        Store.set('current_session', null);
+        // Remove the session locally WITHOUT pushing, so no cloud echo can restore it.
+        localStorage.removeItem('alpha_tech_current_session');
         sessionStorage.removeItem('currentClassId');
+        sessionStorage.removeItem('fin_unlocked');
+        this.currentSession = null;
+        if (window.Sync && Sync.db) {
+            try { Sync.col().doc('current_session').delete().catch(() => {}); } catch (e) {}
+        }
         location.reload();
     },
-
     showForgotPassword() {
         const role = document.getElementById('login-role').value;
         if (role !== 'admin') {
