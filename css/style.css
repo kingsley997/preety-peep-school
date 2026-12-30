@@ -619,3 +619,37 @@ body {
 .fin-undo-btn{background:var(--fin-accent);color:var(--fin-ink);padding:.35rem .8rem;font-size:.78rem;font-weight:800}
 @media (max-width:900px){ .fin-top{grid-template-columns:1fr} .fin-stats{grid-template-columns:1fr 1fr} }
 @media (max-width:560px){ .fin-stats{grid-template-columns:1fr} .fin-toolbar{width:100%} .fin-search{flex:1} }
+/* css/style.css — append */
+:root{
+  --fin-c1: var(--color-primary, #0f172a);
+  --fin-c2: #2563eb; --fin-c3: #d97706; --fin-c4: #db2777;
+  --fin-c5: #7c3aed; --fin-c6: #059669; --fin-c7: #dc2626; --fin-c8: #0891b2;
+  --fin-ink: var(--color-text-main, #111827);
+  --fin-av1: var(--color-primary, #0f172a); --fin-av2: #2563eb; --fin-av3: #059669;
+  --fin-av4: #d97706; --fin-av5: #db2777; --fin-av6: #7c3aed;
+}
+.fin-pills{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:.8rem}
+.fin-pill{padding:.3rem .8rem;border-radius:999px;border:1px solid var(--color-border,#e5dcc9);background:var(--color-surface,#fff);font-size:.75rem;font-weight:700;color:var(--color-text-muted,#6b7280);cursor:pointer;transition:all .15s}
+.fin-pill:hover{border-color:var(--color-primary,#0f172a);color:var(--color-primary,#0f172a)}
+.fin-pill.active{background:var(--color-primary,#0f172a);border-color:var(--color-primary,#0f172a);color:#fff}
+.fin-bal{font-weight:700;color:var(--color-danger,#dc2626)}
+.fin-sub{margin:1.1rem 0 .5rem;color:var(--color-text-muted,#6b7280);font-size:.72rem;text-transform:uppercase;letter-spacing:.05em}
+.fin-break-bal{font-size:.75rem;color:var(--color-text-muted,#6b7280);margin-top:.2rem}
+.fin-break-total{margin-top:.8rem;padding:.6rem .8rem;border-radius:10px;background:#fdecec;color:#7f1d1d;font-size:.85rem;font-weight:700}
+.fin-setup-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.9rem}
+.fin-setup-row{display:flex;flex-direction:column;gap:.35rem}
+.fin-setup-row label{font-size:.82rem;font-weight:600;color:var(--color-text-main,#111827)}
+.fin-pay-list{display:flex;flex-direction:column;gap:.5rem;max-height:420px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--color-accent,#f59e0b) var(--color-bg,#f6f1e7)}
+.fin-pay-list::-webkit-scrollbar{width:9px}
+.fin-pay-list::-webkit-scrollbar-track{background:var(--color-bg,#f6f1e7);border-radius:9px}
+.fin-pay-list::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--color-accent,#f59e0b),#d97706);border-radius:9px}
+.fin-pay-item{display:flex;align-items:center;gap:.7rem;padding:.6rem .8rem;border:1px solid var(--color-border,#e5dcc9);border-radius:12px;background:var(--color-surface,#fff);cursor:pointer;font-weight:600;color:var(--color-text-main,#111827);transition:all .15s;text-align:left}
+.fin-pay-item:hover{border-color:var(--color-primary,#0f172a);transform:translateX(3px)}
+.fin-pay-hint{margin-left:auto;font-size:.72rem;color:var(--color-text-muted,#6b7280);font-weight:400}
+.fin-bar-g rect{transition:opacity .2s}
+.fin-bar-g:hover rect{opacity:.8}
+#finance-drawer .fin-drawer-body{scrollbar-width:thin;scrollbar-color:var(--color-accent,#f59e0b) var(--color-bg,#f6f1e7)}
+#fin-receipt-modal > div{scrollbar-width:thin;scrollbar-color:var(--color-accent,#f59e0b) #f1f5f9}
+#fin-receipt-modal > div::-webkit-scrollbar{width:9px}
+#fin-receipt-modal > div::-webkit-scrollbar-track{background:#f1f5f9;border-radius:9px}
+#fin-receipt-modal > div::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--color-accent,#f59e0b),#d97706);border-radius:9px}

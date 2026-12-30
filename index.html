@@ -476,7 +476,14 @@
                 <button class="btn btn-accent" style="margin-top: 1.5rem;" onclick="UI.saveAdminFees()">💾 Save Fee Changes</button>
             </div>
             <button class="btn" style="margin-top: 0.75rem; background: var(--color-danger-light, #fdecec); color: var(--color-danger, #dc2626); border: 1px solid #f6bcbc;" onclick="UI.clearAllStudentLists()">🧹 Clear All Student Lists (start fresh)</button>
-            
+            <!-- index.html — insert inside the Admin Settings screen, BEFORE the Saved Daily Reports container -->
+            <div class="settings-container" id="finance-pin-card" style="margin-bottom: 2rem;">
+                <h3 style="color: var(--color-primary); margin-bottom: 0.5rem;">🔐 Finance Access PIN</h3>
+                <p style="color: var(--color-text-muted); font-size: 0.85rem; margin-bottom: 1rem;">Teachers must enter this PIN (or the cashier/admin password) to open Finance. Cashiers and Admins enter Finance directly.</p>
+                <div class="form-group"><label>New PIN</label><input type="password" id="finance-pin-input" class="form-input" placeholder="At least 4 characters"></div>
+                <div class="form-group"><label>Confirm PIN</label><input type="password" id="finance-pin-confirm" class="form-input" placeholder="Repeat PIN"></div>
+                <button class="btn btn-accent" onclick="UI.saveFinancePin()">💾 Save Finance PIN</button>
+            </div>
             <div class="settings-container">
                 <h3 style="color: var(--color-primary); margin-bottom: 1rem;">📊 Saved Daily Reports</h3>
                 <p style="color: var(--color-text-muted); margin-bottom: 1.5rem; font-size: 0.9rem;">Click a report to view and copy the daily summary.</p>
@@ -589,13 +596,13 @@
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
     <script async src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
     
+    <!-- index.html — ensure this script order at the bottom (finance.js AFTER logic.js) -->
     <script src="js/store.js"></script>
     <script src="js/sync.js"></script>
     <script src="js/seed.js"></script>
     <script src="js/logic.js"></script>
     <script src="js/finance.js"></script>
     <script src="js/app.js"></script>
-
     <div id="toast-stack" aria-live="polite"></div>
 </body>
 </html>
