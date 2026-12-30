@@ -730,3 +730,10 @@ body {
   .fin-hist{grid-template-columns:auto auto 1fr auto auto;}
   .fin-hist-by{display:none}
 }
+/* css/style.css — append */
+#finance-undo{overflow:hidden;padding:.6rem 1rem .95rem;position:fixed}
+.fin-undo-msg{font-weight:600}
+.fin-undo-close{background:none;border:none;color:#cbd5e1;cursor:pointer;font-size:.95rem;line-height:1;padding:.15rem .4rem;border-radius:7px;transition:background .15s,color .15s}
+.fin-undo-close:hover{color:#fff;background:rgba(255,255,255,.14)}
+.fin-undo-bar{position:absolute;left:0;bottom:0;height:3px;width:100%;transform-origin:left;background:linear-gradient(90deg,var(--fin-accent,#f59e0b),var(--fin-warn,#d97706))}
+@keyframes fin-undo-shrink{from{transform:scaleX(1)}to{transform:scaleX(0)}}

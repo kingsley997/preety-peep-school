@@ -494,12 +494,33 @@ console.log("✅ finance.js loaded successfully!");
         }, 350);
     }
 
+    // js/finance.js — REPLACE the entire existing paintUndo() function with this:
     function paintUndo() {
         const u = document.getElementById('finance-undo');
         if (!u) return;
-        if (!S.undo) { u.classList.remove('show'); return; }
-        u.innerHTML = `<span>${esc(S.undo.label)}</span><button class="btn fin-undo-btn" onclick="UI.finUndo()">↩️ Undo</button>`;
+        if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
+        if (!S.undo) { u.classList.remove('show'); u.innerHTML = ''; return; }
+        const SECS = 8;
+        u.innerHTML = `
+            <span class="fin-undo-msg">${esc(S.undo.label)}</span>
+            <button class="btn fin-undo-btn" onclick="UI.finUndo()">↩️ Undo</button>
+            <button class="fin-undo-close" title="Dismiss" aria-label="Dismiss" onclick="UI.finDismissUndo()">✕</button>
+            <i class="fin-undo-bar"></i>`;
         u.classList.add('show');
+        const bar = u.querySelector('.fin-undo-bar');
+        const arm = () => {
+            if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
+            bar.style.animation = 'none';
+            void bar.offsetWidth;
+            bar.style.animation = `fin-undo-shrink ${SECS}s linear forwards`;
+            S.undoTimer = setTimeout(() => UI.finDismissUndo(), SECS * 1000);
+        };
+        arm();
+        u.onmouseenter = () => {
+            if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
+            bar.style.animationPlayState = 'paused';
+        };
+        u.onmouseleave = () => { bar.style.animationPlayState = 'running'; arm(); };
     }
 
     function seedDemo(classId) {
@@ -866,7 +887,17 @@ console.log("✅ finance.js loaded successfully!");
                 UI.toast('Payment deleted', 'danger');
             });
         },
-        finUndo() { if (S.undo) { S.undo.apply(); S.undo = null; paintUndo(); UI.toast('Restored', 'success'); } },
+        // js/finance.js — inside the Object.assign(UI, { ... }) block, REPLACE the existing
+// finUndo() { ... }, line with these two methods:
+        finUndo() {
+            if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
+            if (S.undo) { S.undo.apply(); S.undo = null; paintUndo(); UI.toast('Restored', 'success'); }
+        },
+        finDismissUndo() {
+            if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
+            S.undo = null;
+            paintUndo();
+        },
         finPrintReceipt() { if (S.receipt) printOnlyReceipt(receiptHTML(S.receipt)); },
         finDownloadReceipt() {
             if (!S.receipt) return;
