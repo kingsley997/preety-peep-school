@@ -1,4 +1,6 @@
-// js/exams.js — Exams: class cards, subject papers, editor (upload / paste / type), A4 preview, print, download, share.
+// js/exams.js — Exams: class cards, subject papers, editor (upload / paste / type),
+// A4 preview, print, download, share. Exam FILES now sync to every device via Firestore
+// (chunked), cache locally in IndexedDB, and queue while offline.
 console.log("✅ exams.js loaded successfully!");
 
 (function () {
@@ -8,7 +10,7 @@ console.log("✅ exams.js loaded successfully!");
         view: 'classes', classId: '', search: '', year: '', term: 0, type: 'All',
         subSearch: '', sort: 'manual', status: '', selected: new Set(),
         editId: null, tab: 'upload', previewId: null, undo: null, undoTimer: null,
-        dragId: null, file: null
+        dragId: null, file: null, busy: false, cached: new Set(), pending: new Set()
     };
     UI.exams = S;
 
@@ -21,6 +23,8 @@ console.log("✅ exams.js loaded successfully!");
     const KG_CORE = ['Literacy', 'Numeracy', 'Creative Arts', 'Environmental Studies', 'Ghanaian Language'];
     const NUR_CORE = ['Literacy', 'Numeracy', 'Creative Arts', 'Environmental Studies'];
     const COMMON = [...new Set([...PRIMARY_CORE, ...JHS_CORE, ...KG_CORE])].sort();
+    const CHUNK = 700000;              // base64 chars per Firestore doc (< 1 MiB limit)
+    const MAX_FILE = 10 * 1024 * 1024; // 10 MB original
 
     const CLASSES = [
         { id: 'nursery', name: 'Nursery', level: 'Preschool', store: ['class_creche', 'class_nursery1', 'class_nursery2'], teacher: 'Madam Abena Owusu', roll: 22, core: NUR_CORE, icon: '🧸' },
@@ -42,11 +46,170 @@ console.log("✅ exams.js loaded successfully!");
     const cls = id => CLASSES.find(c => c.id === id);
     const papers = () => Store.get('exam_papers') || [];
     const savePapers = list => Store.set('exam_papers', list);
-    const fileKey = id => `alpha_tech_examfile_${id}`;
-    const getFile = id => { try { return localStorage.getItem(fileKey(id)); } catch (e) { return null; } };
-    const setFile = (id, data) => { try { localStorage.setItem(fileKey(id), data); return true; } catch (e) { return false; } };
-    const delFile = id => { try { localStorage.removeItem(fileKey(id)); } catch (e) {} };
+    const officer = () => (UI.currentSession && UI.currentSession.username) || 'Unknown';
 
+    // ================= CLOUD FILE STORE (chunked) =================
+    function fileCol() {
+        if (!window.Sync || !Sync.db) return null;
+        const schoolId = (typeof SYNC_SCHOOL_ID !== 'undefined') ? SYNC_SCHOOL_ID : 'school-main';
+        return Sync.db.collection('schools').doc(schoolId).collection('examfiles');
+    }
+
+    let dbPromise = null;
+    function idb() {
+        if (dbPromise) return dbPromise;
+        dbPromise = new Promise(resolve => {
+            if (!window.indexedDB) return resolve(null);
+            let req;
+            try { req = indexedDB.open('alpha_exams', 1); } catch (e) { return resolve(null); }
+            req.onupgradeneeded = () => { const d = req.result; if (!d.objectStoreNames.contains('files')) d.createObjectStore('files'); };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => resolve(null);
+        });
+        return dbPromise;
+    }
+    async function cacheGet(id) {
+        const db = await idb();
+        if (!db) { try { return localStorage.getItem('alpha_tech_examfile_' + id); } catch (e) { return null; } }
+        return new Promise(resolve => {
+            try {
+                const r = db.transaction('files', 'readonly').objectStore('files').get(id);
+                r.onsuccess = () => resolve(r.result || null);
+                r.onerror = () => resolve(null);
+            } catch (e) { resolve(null); }
+        });
+    }
+    async function cacheSet(id, url) {
+        const db = await idb();
+        if (!db) { try { localStorage.setItem('alpha_tech_examfile_' + id, url); } catch (e) {} }
+        else await new Promise(resolve => {
+            try {
+                const t = db.transaction('files', 'readwrite');
+                t.objectStore('files').put(url, id);
+                t.oncomplete = resolve; t.onerror = resolve; t.onabort = resolve;
+            } catch (e) { resolve(); }
+        });
+        S.cached.add(id);
+    }
+    async function cacheDel(id) {
+        const db = await idb();
+        if (!db) { try { localStorage.removeItem('alpha_tech_examfile_' + id); } catch (e) {} }
+        else await new Promise(resolve => {
+            try {
+                const t = db.transaction('files', 'readwrite');
+                t.objectStore('files').delete(id);
+                t.oncomplete = resolve; t.onerror = resolve; t.onabort = resolve;
+            } catch (e) { resolve(); }
+        });
+        S.cached.delete(id);
+    }
+    async function refreshCacheIndex() {
+        const db = await idb();
+        if (!db) return;
+        await new Promise(resolve => {
+            try {
+                const r = db.transaction('files', 'readonly').objectStore('files').getAllKeys();
+                r.onsuccess = () => { S.cached = new Set(r.result || []); resolve(); };
+                r.onerror = () => resolve();
+            } catch (e) { resolve(); }
+        });
+    }
+
+    async function cloudUpload(id, dataUrl, meta, onProgress) {
+        const col = fileCol();
+        if (!col) throw new Error('offline');
+        const comma = dataUrl.indexOf(',');
+        const b64 = dataUrl.slice(comma + 1);
+        const total = Math.ceil(b64.length / CHUNK);
+        const ts = Date.now();
+        for (let i = 0; i < total; i++) {
+            await col.doc(id + '_' + i).set({ v: b64.slice(i * CHUNK, (i + 1) * CHUNK), updatedAt: ts, officer: officer() });
+            if (onProgress) onProgress(i + 1, total);
+        }
+        await col.doc(id + '_meta').set({
+            v: { id, name: meta.name, size: meta.size, mime: meta.mime, chunks: total },
+            updatedAt: ts, officer: officer()
+        });
+    }
+    async function cloudMeta(id) {
+        const col = fileCol(); if (!col) return null;
+        try { const d = await col.doc(id + '_meta').get(); return d.exists ? d.data().v : null; } catch (e) { return null; }
+    }
+    async function cloudFetch(id, onProgress) {
+        const col = fileCol(); if (!col) throw new Error('offline');
+        const metaDoc = await col.doc(id + '_meta').get();
+        if (!metaDoc.exists) return null;
+        const meta = metaDoc.data().v;
+        let b64 = '';
+        for (let i = 0; i < meta.chunks; i++) {
+            const d = await col.doc(id + '_' + i).get();
+            if (!d.exists) throw new Error('incomplete');
+            b64 += d.data().v;
+            if (onProgress) onProgress(i + 1, meta.chunks);
+        }
+        return 'data:' + (meta.mime || 'application/octet-stream') + ';base64,' + b64;
+    }
+    async function cloudDelete(id) {
+        const col = fileCol(); if (!col) return;
+        const meta = await cloudMeta(id);
+        const n = meta ? meta.chunks : 0;
+        const batch = Sync.db.batch();
+        for (let i = 0; i < n; i++) batch.delete(col.doc(id + '_' + i));
+        batch.delete(col.doc(id + '_meta'));
+        try { await batch.commit(); } catch (e) {}
+    }
+
+    // Pending upload queue (survives reloads, syncs as metadata)
+    const queue = () => Store.get('exam_upload_queue') || [];
+    const setQueue = q => Store.set('exam_upload_queue', q);
+    async function enqueue(id, dataUrl, meta) {
+        await cacheSet('pending_' + id, JSON.stringify({ dataUrl, meta }));
+        const q = queue(); if (!q.includes(id)) { q.push(id); setQueue(q); }
+        S.pending.add(id);
+    }
+    async function drainQueue() {
+        if (S.busy || !fileCol()) return;
+        const q = queue();
+        if (!q.length) return;
+        S.busy = true;
+        const done = [];
+        for (const id of q) {
+            const raw = await cacheGet('pending_' + id);
+            if (!raw) { done.push(id); continue; }
+            let payload; try { payload = JSON.parse(raw); } catch (e) { done.push(id); continue; }
+            try {
+                await cloudUpload(id, payload.dataUrl, payload.meta);
+                await cacheSet(id, payload.dataUrl);
+                await cacheDel('pending_' + id);
+                const list = papers(); const p = list.find(x => x.id === id);
+                if (p) { p.fileCloud = true; p.updatedAt = Date.now(); savePapers(list); }
+                done.push(id); S.pending.delete(id);
+                UI.toast(`${payload.meta.name} uploaded to cloud`, 'success');
+            } catch (e) { break; }
+        }
+        if (done.length) setQueue(queue().filter(x => !done.includes(x)));
+        S.busy = false;
+        if (UI.currentScreen === 'exams-screen') render();
+    }
+
+    async function ensureFile(id, onProgress) {
+        const hit = await cacheGet(id);
+        if (hit) { S.cached.add(id); return hit; }
+        const url = await cloudFetch(id, onProgress);
+        if (url) { await cacheSet(id, url); return url; }
+        return null;
+    }
+
+    function fileBadge(p) {
+        if (!p.hasFile) return '';
+        if (S.pending.has(p.id) || queue().includes(p.id)) return '<span class="exm-cloud exm-cloud-wait">⏳ Uploading</span>';
+        if (p.fileCloud && S.cached.has(p.id)) return '<span class="exm-cloud exm-cloud-ready">☁️ Ready offline</span>';
+        if (p.fileCloud) return '<span class="exm-cloud exm-cloud-ok">☁️ In cloud</span>';
+        if (S.cached.has(p.id)) return '<span class="exm-cloud exm-cloud-local">📱 This device</span>';
+        return '<span class="exm-cloud exm-cloud-wait">⏳ Awaiting upload</span>';
+    }
+
+    // ================= ACADEMIC HELPERS =================
     function academic() {
         const n = new Date(), m = n.getMonth(), y = n.getFullYear();
         if (m >= 8) return { term: 1, year: `${y}/${y + 1}` };
@@ -71,7 +234,7 @@ console.log("✅ exams.js loaded successfully!");
         return { uploaded: list.length, ready, draft, expected, missing: Math.max(0, expected - list.length), last, pct: expected ? Math.min(100, Math.round(list.length / expected * 100)) : 0 };
     }
 
-    // ---------- seed realistic papers ----------
+    // ================= SEED =================
     function seed() {
         if (Store.get('exam_seeded')) return;
         const a = academic();
@@ -79,39 +242,38 @@ console.log("✅ exams.js loaded successfully!");
             id: 'exm_seed_' + classId + '_' + i, classId, className: cls(classId).name, subject, teacher, type,
             date: today(), duration: dur || '1 hour 30 mins', marks: marks || 100,
             instructions: 'Answer ALL questions in Section A and any THREE in Section B. Write neatly. Calculators are not allowed.',
-            status, source, fileName: fileName || '', fileSize: fileName ? 184320 : 0,
+            status, source, fileName: fileName || '', fileSize: fileName ? 184320 : 0, fileMime: '',
+            hasFile: false, fileCloud: false, uploadedBy: teacher,
             html, year: a.year, term: a.term, order: i, updatedAt: Date.now() - i * 86400000
         });
         const eng = `<h3>SECTION A — OBJECTIVES (20 marks)</h3><ol><li>Choose the correct plural form of <b>child</b>.<ol type="a"><li>childs</li><li>children</li><li>childes</li></ol></li><li>Identify the verb in: <i>The pupils ran quickly to the field.</i></li><li>Fill the gap: She ____ to school every morning. (go / goes / going)</li></ol><h3>SECTION B — COMPOSITION (30 marks)</h3><p>Write a letter to your friend describing <b>your last vacation</b>. Your letter should be at least 120 words.</p><table border="1" cellspacing="0" cellpadding="6"><tr><th>Criteria</th><th>Marks</th></tr><tr><td>Content</td><td>12</td></tr><tr><td>Grammar</td><td>10</td></tr><tr><td>Handwriting</td><td>8</td></tr></table>`;
-        const math = `<h3>SECTION A — OBJECTIVES (40 marks)</h3><ol><li>Evaluate: <b>4,508 + 2,976</b></li><li>Express <b>0.75</b> as a fraction in its lowest terms.</li><li>Find the perimeter of a rectangle 12 cm long and 7 cm wide.</li><li>Convert <b>3 hours 25 minutes</b> to minutes.</li></ol><h3>SECTION B — PROBLEM SOLVING (60 marks)</h3><ol><li>A trader bought 45 bags of rice at GH₵ 320 each and sold all at GH₵ 355 each. Calculate her total profit.</li><li>The table shows marks scored by five pupils.<table border="1" cellspacing="0" cellpadding="6"><tr><th>Pupil</th><th>Mark</th></tr><tr><td>Ama</td><td>78</td></tr><tr><td>Kofi</td><td>85</td></tr><tr><td>Esi</td><td>92</td></tr></table>Find the mean mark.</li></ol>`;
+        const math = `<h3>SECTION A — OBJECTIVES (40 marks)</h3><ol><li>Evaluate: <b>4,508 + 2,976</b></li><li>Express <b>0.75</b> as a fraction in its lowest terms.</li><li>Find the perimeter of a rectangle 12 cm long and 7 cm wide.</li><li>Convert <b>3 hours 25 minutes</b> to minutes.</li></ol><h3>SECTION B — PROBLEM SOLVING (60 marks)</h3><ol><li>A trader bought 45 bags of rice at GH₵ 320 each and sold all at GH₵ 355 each. Calculate her total profit.</li><li>The table shows marks scored by three pupils.<table border="1" cellspacing="0" cellpadding="6"><tr><th>Pupil</th><th>Mark</th></tr><tr><td>Ama</td><td>78</td></tr><tr><td>Kofi</td><td>85</td></tr><tr><td>Esi</td><td>92</td></tr></table>Find the mean mark.</li></ol>`;
         const sci = `<h3>SECTION A (30 marks)</h3><ol><li>State <b>three</b> properties of living things.</li><li>Name the organ used for breathing in fish.</li><li>Explain why it is important to wash fruits before eating.</li></ol><h3>SECTION B (40 marks)</h3><p>Describe the water cycle using the terms <i>evaporation</i>, <i>condensation</i> and <i>precipitation</i>.</p><ul><li>Draw and label a simple diagram.</li><li>State two human activities that pollute water.</li></ul>`;
         const soc = `<h3>SECTION A (25 marks)</h3><ol><li>Name the capital of Ghana.</li><li>State two functions of the District Assembly.</li><li>Mention three natural resources found in the Western Region.</li></ol><h3>SECTION B (35 marks)</h3><p>Explain how the trans-Saharan trade affected the people of Ghana.</p>`;
         const ict = `<h3>SECTION A — OBJECTIVES (20 marks)</h3><ol><li>Which of these is an input device? (Monitor / Keyboard / Printer)</li><li>State the full meaning of <b>CPU</b>.</li></ol><h3>SECTION B — PRACTICAL (30 marks)</h3><ol><li>List the steps for saving a document in Microsoft Word.</li><li>Complete the table.<table border="1" cellspacing="0" cellpadding="6"><tr><th>Device</th><th>Type</th></tr><tr><td>Mouse</td><td>Input</td></tr><tr><td>Speaker</td><td>____</td></tr></table></li></ol>`;
         const rme = `<h3>SECTION A (20 marks)</h3><ol><li>Mention two ways of showing respect to elders.</li><li>State one teaching of the Bible about honesty.</li></ol><h3>SECTION B (30 marks)</h3><p>Explain why hard work is important to the development of a community.</p>`;
-        const list = [
+        savePapers([
             mk('primary4', 'English Language', 'Mr. Kwame Mensah', 'End of Term', 'ready', 'paste', '', eng, 1),
             mk('primary4', 'Mathematics', 'Mr. Kwame Mensah', 'End of Term', 'ready', 'paste', '', math, 2),
-            mk('primary4', 'Science', 'Madam Efua Ansah', 'End of Term', 'ready', 'word', 'Primary-4_Science_End-of-Term.docx', sci, 3),
+            mk('primary4', 'Science', 'Madam Efua Ansah', 'End of Term', 'ready', 'paste', '', sci, 3),
             mk('primary4', 'Social Studies', 'Mr. Kojo Antwi', 'End of Term', 'draft', 'paste', '', soc, 4),
-            mk('primary4', 'ICT', 'Mr. Nii Armah Quartey', 'End of Term', 'ready', 'pdf', 'Primary-4_ICT_End-of-Term.pdf', ict, 5, 50, '1 hour'),
+            mk('primary4', 'ICT', 'Mr. Nii Armah Quartey', 'End of Term', 'ready', 'paste', '', ict, 5, 50, '1 hour'),
             mk('primary4', 'RME', 'Madam Dede Nyarko', 'End of Term', 'draft', 'typed', '', rme, 6, 50, '1 hour'),
             mk('jhs3', 'Mathematics', 'Mr. Kofi Adjei', 'Mock', 'ready', 'paste', '', math, 1),
             mk('jhs3', 'English Language', 'Madam Ama Serwaa', 'Mock', 'ready', 'paste', '', eng, 2),
-            mk('jhs3', 'Integrated Science', 'Mr. Yaw Darko', 'Mock', 'draft', 'word', 'JHS-3_Integrated-Science_Mock.docx', sci, 3),
+            mk('jhs3', 'Integrated Science', 'Mr. Yaw Darko', 'Mock', 'draft', 'paste', '', sci, 3),
             mk('kg2', 'Numeracy', 'Madam Adjoa Larbi', 'Class Test', 'ready', 'paste', '', `<h3>Count and write</h3><ol><li>Count the balls: ⚽⚽⚽⚽ = ____</li><li>Write the number that comes after <b>19</b>.</li><li>Draw <b>5</b> stars.</li></ol>`, 1, 20, '30 mins'),
             mk('kg2', 'Literacy', 'Madam Adjoa Larbi', 'Class Test', 'ready', 'paste', '', `<h3>Letter sounds</h3><ol><li>Circle the letter <b>B</b>: &nbsp; A &nbsp; B &nbsp; D &nbsp; P</li><li>Match: <b>cat</b> 🐱 &nbsp; <b>sun</b> ☀️</li><li>Trace: a &nbsp; e &nbsp; i &nbsp; o &nbsp; u</li></ol>`, 2, 20, '30 mins'),
             mk('kg2', 'Creative Arts', 'Madam Esi Nyarko', 'Class Test', 'draft', 'typed', '', `<h3>Colour and draw</h3><ol><li>Colour the Ghana flag correctly.</li><li>Draw your favourite fruit.</li></ol>`, 3, 20, '40 mins')
-        ];
-        savePapers(list);
+        ]);
         Store.set('exam_seeded', true);
     }
 
-    // ---------- chrome ----------
+    // ================= CHROME =================
     function ensureChrome() {
         if (!document.getElementById('exams-screen')) {
             const scr = document.createElement('div');
-            scr.id = 'exams-screen';
-            scr.style.display = 'none';
+            scr.id = 'exams-screen'; scr.style.display = 'none';
             (document.getElementById('app') || document.body).appendChild(scr);
         }
         if (!document.getElementById('exm-overlay')) {
@@ -128,8 +290,7 @@ console.log("✅ exams.js loaded successfully!");
         a.href = '#'; a.className = 'sidebar-link'; a.setAttribute('data-module', 'exams');
         a.setAttribute('onclick', 'UI.openExams(); return false;');
         a.innerHTML = '<span class="sidebar-icon">📄</span><span class="sidebar-text">Exams</span>';
-        const links = [...nav.querySelectorAll('.sidebar-link')];
-        const fin = links.find(l => (l.getAttribute('onclick') || '').includes('finance'));
+        const fin = [...nav.querySelectorAll('.sidebar-link')].find(l => (l.getAttribute('onclick') || '').includes('finance'));
         if (fin) nav.insertBefore(a, fin); else nav.appendChild(a);
     }
     function syncActive() {
@@ -142,12 +303,13 @@ console.log("✅ exams.js loaded successfully!");
         });
     }
 
-    // ---------- render ----------
+    // ================= RENDER =================
     function render() {
         ensureChrome();
         const scr = document.getElementById('exams-screen');
         if (!scr) return;
         if (!S.year) { const a = academic(); S.year = a.year; S.term = a.term; }
+        const pendingCount = queue().length;
         scr.innerHTML = `
         <div class="dashboard-header">
             <div style="display:flex;align-items:center;gap:1rem;">
@@ -158,6 +320,7 @@ console.log("✅ exams.js loaded successfully!");
                     <span class="sync-badge is-off"><span class="sync-dot"></span> Offline — saved on this device</span>
                 </div>
             </div>
+            ${pendingCount ? `<button class="btn exm-ghost exm-sm" onclick="UI.exmRetryUploads()">⏳ ${pendingCount} upload${pendingCount > 1 ? 's' : ''} pending — Retry</button>` : ''}
         </div>
         <div class="exm-topbar">
             <div class="exm-field exm-grow"><label>Search class or subject</label>
@@ -175,17 +338,13 @@ console.log("✅ exams.js loaded successfully!");
         if (S.view === 'classes') renderClasses(); else renderClass();
         if (UI.paintSyncBadges) UI.paintSyncBadges();
         const inp = document.getElementById('exm-search');
-        if (inp && document.activeElement && document.activeElement.id === 'exm-search') inp.focus();
+        if (inp && document.activeElement && document.activeElement.id === 'exm-search') { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
     }
 
     function renderClasses() {
         const host = document.getElementById('exm-body');
         const q = S.search.trim().toLowerCase();
-        const match = c => {
-            if (!q) return true;
-            if (c.name.toLowerCase().includes(q) || c.level.toLowerCase().includes(q)) return true;
-            return classPapers(c.id).some(p => p.subject.toLowerCase().includes(q));
-        };
+        const match = c => !q || c.name.toLowerCase().includes(q) || c.level.toLowerCase().includes(q) || classPapers(c.id).some(p => p.subject.toLowerCase().includes(q));
         let html = '';
         LEVELS.forEach(lv => {
             const group = CLASSES.filter(c => c.level === lv && match(c));
@@ -193,7 +352,6 @@ console.log("✅ exams.js loaded successfully!");
             html += `<div class="exm-group"><h2 class="exm-group-title">${lv}</h2><div class="exm-grid">`;
             group.forEach(c => {
                 const st = stats(c.id);
-                const missTone = st.uploaded === 0 ? 'exm-b-miss-red' : 'exm-b-miss';
                 html += `
                 <article class="exm-card" tabindex="0" onclick="UI.exmOpenClass('${c.id}')" onkeydown="if(event.key==='Enter')UI.exmOpenClass('${c.id}')">
                     <div class="exm-card-top">
@@ -206,7 +364,7 @@ console.log("✅ exams.js loaded successfully!");
                     <div class="exm-badges">
                         <span class="exm-badge exm-b-ready">Ready ${st.ready}</span>
                         <span class="exm-badge exm-b-draft">Draft ${st.draft}</span>
-                        <span class="exm-badge ${missTone}">Missing ${st.missing}</span>
+                        <span class="exm-badge ${st.uploaded === 0 ? 'exm-b-miss-red' : 'exm-b-miss'}">Missing ${st.missing}</span>
                     </div>
                     <div class="exm-card-foot">
                         <span class="exm-updated">Updated ${st.last ? fmtDate(st.last) : '—'}</span>
@@ -238,8 +396,7 @@ console.log("✅ exams.js loaded successfully!");
         const c = cls(S.classId); if (!c) { S.view = 'classes'; renderClasses(); return; }
         const host = document.getElementById('exm-body');
         const st = stats(c.id);
-        const all = classPapers(c.id);
-        const rows = subjectRows(all);
+        const rows = subjectRows(classPapers(c.id));
         const views = Store.get('exam_views') || [];
         host.innerHTML = `
         <nav class="exm-crumb"><a href="#" onclick="UI.exmBack();return false;">Exams</a> <span>›</span> <strong>${esc(c.name)}</strong></nav>
@@ -255,6 +412,7 @@ console.log("✅ exams.js loaded successfully!");
             </div>
             <div class="exm-head-actions">
                 <button class="btn btn-primary" onclick="UI.exmOpenEditor('')">＋ Add Subject</button>
+                <button class="btn exm-ghost" onclick="UI.exmFetchAll()">☁️ Get all files</button>
                 <button class="btn exm-ghost" onclick="UI.exmPrintAll()">🖨️ Print All Exams</button>
                 <button class="btn exm-ghost" onclick="UI.exmDownloadAll()">⬇️ Download All (PDF)</button>
             </div>
@@ -295,7 +453,7 @@ console.log("✅ exams.js loaded successfully!");
                     <span class="exm-sub-teacher">${esc(p.teacher)}</span>
                     <div class="exm-meta">
                         <span>${esc(p.type)}</span><span>${fmtDate(p.date)}</span><span>${esc(p.duration || '—')}</span><span>${p.marks || 100} marks</span>
-                        ${srcBadge(p.source)}${statBadge(p.status)}
+                        ${srcBadge(p.source)}${statBadge(p.status)}${fileBadge(p)}
                         <span class="exm-updated">Updated ${fmtDate(p.updatedAt)}</span>
                     </div>
                 </div>
@@ -308,15 +466,15 @@ console.log("✅ exams.js loaded successfully!");
                     <button class="exm-icon danger" title="Delete" onclick="UI.exmDelete('${p.id}')">🗑️</button>
                 </div>
             </div>`).join('')}</div>`
-        : `<div class="exm-empty"><div class="exm-empty-icon">🗂️</div><h3>No exam subjects yet for ${esc(c.name)}</h3><p>Add a subject, then upload a PDF/Word file or paste the paper straight from Microsoft Word.</p><button class="btn btn-primary" onclick="UI.exmOpenEditor('')">＋ Add First Subject</button></div>`}`;
+        : `<div class="exm-empty"><div class="exm-empty-icon">🗂️</div><h3>No exam subjects yet for ${esc(c.name)}</h3><p>Add a subject, then upload a PDF/Word file or paste the paper straight from Microsoft Word. Files sync to every device automatically.</p><button class="btn btn-primary" onclick="UI.exmOpenEditor('')">＋ Add First Subject</button></div>`}`;
         const si = document.getElementById('exm-subsearch');
         if (si && document.activeElement && document.activeElement.id === 'exm-subsearch') { si.focus(); si.setSelectionRange(si.value.length, si.value.length); }
     }
 
-    // ---------- A4 paper ----------
-    function paperHTML(p, forPrint) {
+    // ================= A4 PAPER =================
+    function paperHTML(p) {
         const c = cls(p.classId) || { name: p.className };
-        const body = p.html && p.html.trim() ? p.html : `<p class="exm-nofile">The original ${p.source === 'pdf' ? 'PDF' : 'Word'} file <b>${esc(p.fileName || 'attachment')}</b> was uploaded on another device. Download the original from that device, or paste its content into this subject to print it here.</p>`;
+        const body = p.html && p.html.trim() ? p.html : '<p class="exm-nofile">This paper is stored as an attached file. Use <b>Download original</b> to open it.</p>';
         return `
         <section class="exam-page">
             <header class="exam-head">
@@ -341,7 +499,7 @@ console.log("✅ exams.js loaded successfully!");
     @page { size: A4; margin: 15mm; }
     * { box-sizing: border-box; }
     body { margin:0; background:#fff; font-family:'Segoe UI',Arial,sans-serif; color:#111827; }
-    .exam-page { width:180mm; margin:0 auto; padding:0; page-break-after:always; }
+    .exam-page { width:180mm; margin:0 auto; page-break-after:always; }
     .exam-page:last-child { page-break-after:auto; }
     .exam-head { display:flex; gap:12px; align-items:center; border-bottom:2px solid #0f172a; padding-bottom:8px; margin-bottom:10px; }
     .exam-head img { width:56px; height:56px; object-fit:contain; }
@@ -359,8 +517,7 @@ console.log("✅ exams.js loaded successfully!");
     .exam-body table { border-collapse:collapse; margin:8px 0; width:100%; }
     .exam-body table td, .exam-body table th { border:1px solid #111827; padding:5px 7px; font-size:11.5px; }
     .exam-foot { margin-top:14px; border-top:1px dashed #6b7280; padding-top:6px; font-size:10px; color:#6b7280; text-align:center; }
-    .exm-nofile { background:#fef3c7; border:1px solid #f59e0b; padding:8px 10px; font-size:11.5px; }
-    `;
+    .exm-nofile { background:#fef3c7; border:1px solid #f59e0b; padding:8px 10px; font-size:11.5px; }`;
     function printHTML(html) {
         const f = document.createElement('iframe');
         f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
@@ -376,16 +533,16 @@ console.log("✅ exams.js loaded successfully!");
         for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
         return URL.createObjectURL(new Blob([arr], { type: mime }));
     }
-    function printOriginal(p) {
-        const data = getFile(p.id);
-        if (!data) return false;
-        const url = blobFromData(data);
+    function printBlob(url) {
         const f = document.createElement('iframe');
         f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
         f.src = url;
-        f.onload = () => { setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { window.open(url, '_blank', 'noopener'); } setTimeout(() => { f.remove(); URL.revokeObjectURL(url); }, 4000); }, 600); };
+        f.onload = () => setTimeout(() => {
+            try { f.contentWindow.focus(); f.contentWindow.print(); }
+            catch (e) { window.open(url, '_blank', 'noopener'); }
+            setTimeout(() => f.remove(), 6000);
+        }, 700);
         document.body.appendChild(f);
-        return true;
     }
     function fileNameFor(p) {
         const c = cls(p.classId) || { name: p.className };
@@ -398,17 +555,16 @@ console.log("✅ exams.js loaded successfully!");
         host.innerHTML = `<style>${A4_CSS}</style><div style="width:794px;padding:24px;">${html.replace(/class="exam-page"/g, 'class="exam-page" style="width:100%;margin:0 0 24px;"')}</div>`;
         document.body.appendChild(host);
         window.renderToPdf(host.firstElementChild.lastElementChild, filename + '.pdf', 794, true)
-            .catch(() => printHTML(html))
-            .finally(() => setTimeout(() => host.remove(), 600));
+            .catch(() => printHTML(html)).finally(() => setTimeout(() => host.remove(), 600));
     }
 
-    // ---------- editor ----------
+    // ================= EDITOR =================
     function openEditor(id) {
         ensureChrome();
         const p = id ? papers().find(x => x.id === id) : null;
         S.editId = id || null;
-        S.tab = p ? (p.source === 'pdf' || p.source === 'word' ? 'upload' : p.source === 'typed' ? 'type' : 'paste') : 'upload';
-        S.file = p && (p.source === 'pdf' || p.source === 'word') ? { name: p.fileName, size: p.fileSize, existing: true, id: p.id } : null;
+        S.tab = p ? (p.hasFile ? 'upload' : p.source === 'typed' ? 'type' : 'paste') : 'upload';
+        S.file = p && p.hasFile ? { name: p.fileName, size: p.fileSize, existing: true, id: p.id } : null;
         const c = cls(S.classId);
         const known = p && !COMMON.includes(p.subject);
         const d = document.getElementById('exm-drawer');
@@ -447,11 +603,12 @@ console.log("✅ exams.js loaded successfully!");
                 <div id="exm-drop" class="exm-drop" ondragover="event.preventDefault();this.classList.add('over')" ondragleave="this.classList.remove('over')" ondrop="UI.exmDropFile(event)">
                     <div class="exm-drop-icon">📥</div>
                     <p><b>Drag &amp; drop</b> your exam paper here</p>
-                    <p class="text-muted">PDF, DOC or DOCX · up to 4 MB</p>
+                    <p class="text-muted">PDF, DOC or DOCX · up to 10 MB · syncs to every device</p>
                     <button class="btn btn-primary exm-sm" onclick="UI.exmBrowse()">Browse files</button>
                     <input type="file" id="exm-file" accept=".pdf,.doc,.docx" style="display:none" onchange="UI.exmFileInput(this)">
                 </div>
                 <div id="exm-fileinfo">${fileInfoHTML()}</div>
+                <div id="exm-upload-progress"></div>
             </div>
             <div id="exm-panel-paste" class="exm-panel" style="${S.tab === 'paste' ? '' : 'display:none;'}">
                 ${toolbarHTML('paste')}
@@ -464,13 +621,12 @@ console.log("✅ exams.js loaded successfully!");
         </div>
         <div class="exm-drawer-foot">
             <button class="btn exm-ghost" onclick="UI.exmCloseEditor()">Cancel</button>
-            <button class="btn btn-primary" onclick="UI.exmSave()">💾 Save Exam</button>
+            <button class="btn btn-primary" id="exm-save-btn" onclick="UI.exmSave()">💾 Save Exam</button>
         </div>`;
         d.classList.add('open');
         document.getElementById('exm-overlay').classList.add('show');
         ['paste', 'type'].forEach(k => {
-            const ed = document.getElementById('exm-editor-' + k);
-            ed.addEventListener('paste', e => {
+            document.getElementById('exm-editor-' + k).addEventListener('paste', e => {
                 const html = e.clipboardData.getData('text/html');
                 if (html) { e.preventDefault(); document.execCommand('insertHTML', false, sanitize(html)); }
             });
@@ -494,8 +650,9 @@ console.log("✅ exams.js loaded successfully!");
     function fileInfoHTML() {
         if (!S.file) return '';
         const kb = S.file.size ? (S.file.size / 1024).toFixed(0) + ' KB' : '';
+        const state = S.file.existing ? (S.file.cloud ? '☁️ synced to every device' : '📱 on this device') : 'ready to upload';
         return `<div class="exm-file"><span class="exm-file-icon">${/\.pdf$/i.test(S.file.name) ? '📕' : '📘'}</span>
-            <div><b>${esc(S.file.name)}</b><span class="text-muted">${kb}${S.file.existing ? ' · stored on this device' : ''}</span></div>
+            <div><b>${esc(S.file.name)}</b><span class="text-muted">${kb} · ${state}</span></div>
             <button class="exm-icon" title="Replace" onclick="UI.exmBrowse()">🔁</button>
             <button class="exm-icon danger" title="Remove" onclick="UI.exmRemoveFile()">🗑️</button></div>`;
     }
@@ -507,9 +664,9 @@ console.log("✅ exams.js loaded successfully!");
             if (!OK.includes(n.tagName)) { n.replaceWith(...n.childNodes); return; }
             [...n.attributes].forEach(a => {
                 const keepStyle = a.name === 'style' && /text-align|font-weight|font-style|text-decoration/i.test(a.value);
-                const keep = (n.tagName === 'TD' || n.tagName === 'TH') && (a.name === 'colspan' || a.name === 'rowspan');
+                const keepSpan = (n.tagName === 'TD' || n.tagName === 'TH') && (a.name === 'colspan' || a.name === 'rowspan');
                 const keepType = n.tagName === 'OL' && a.name === 'type';
-                if (!keepStyle && !keep && !keepType) n.removeAttribute(a.name);
+                if (!keepStyle && !keepSpan && !keepType) n.removeAttribute(a.name);
             });
         });
         return doc.body.innerHTML;
@@ -521,7 +678,7 @@ console.log("✅ exams.js loaded successfully!");
         mammothLoading = new Promise((res, rej) => {
             const s = document.createElement('script');
             s.src = 'https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js';
-            s.onload = () => res(window.mammoth); s.onerror = () => rej(new Error('mammoth unavailable'));
+            s.onload = () => res(window.mammoth); s.onerror = () => rej(new Error('unavailable'));
             document.head.appendChild(s);
         });
         return mammothLoading;
@@ -529,26 +686,30 @@ console.log("✅ exams.js loaded successfully!");
     function handleFile(file) {
         if (!file) return;
         if (!/\.(pdf|docx?)$/i.test(file.name)) return alert('Please choose a PDF, DOC or DOCX file.');
-        if (file.size > 4 * 1024 * 1024) return alert('File is larger than 4 MB. Please compress it or paste the content instead.');
+        if (file.size > MAX_FILE) return alert('File is larger than 10 MB. Please compress it, or paste the content instead.');
         const r = new FileReader();
         r.onload = () => {
-            S.file = { name: file.name, size: file.size, data: r.result, existing: false };
-            document.getElementById('exm-fileinfo').innerHTML = fileInfoHTML();
+            S.file = { name: file.name, size: file.size, mime: file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : 'application/msword'), data: r.result, existing: false };
+            const info = document.getElementById('exm-fileinfo'); if (info) info.innerHTML = fileInfoHTML();
             if (/\.docx$/i.test(file.name)) {
                 loadMammoth().then(m => m.convertToHtml({ arrayBuffer: r.result })).then(out => {
                     const ed = document.getElementById('exm-editor-paste');
-                    ed.innerHTML = sanitize(out.value);
-                    UI.exmTab('paste');
+                    if (ed) { ed.innerHTML = sanitize(out.value); UI.exmTab('paste'); }
                     UI.toast('Word content imported — check formatting, then save', 'success');
-                }).catch(() => UI.toast('Word file attached. Paste its text to preview it here.', 'info'));
-            } else if (/\.pdf$/i.test(file.name)) {
-                UI.toast('PDF attached — preview will show the original pages', 'success');
+                }).catch(() => UI.toast('Word file attached. It will still sync and download on every device.', 'info'));
+            } else {
+                UI.toast('File attached — it uploads to the cloud when you save', 'success');
             }
         };
         r.readAsDataURL(file);
     }
+    function progressHTML(done, total, label) {
+        const pct = total ? Math.round(done / total * 100) : 0;
+        return `<div class="exm-upbar"><div class="exm-upbar-top"><span>${esc(label)}</span><span>${done}/${total}</span></div>
+            <div class="exm-bar"><i style="width:${pct}%"></i></div></div>`;
+    }
 
-    function saveExam() {
+    async function saveExam() {
         const c = cls(S.classId);
         let subject = document.getElementById('exm-subject').value;
         if (subject === '__other') subject = document.getElementById('exm-subject-other').value.trim();
@@ -556,11 +717,14 @@ console.log("✅ exams.js loaded successfully!");
         const type = document.getElementById('exm-type').value;
         if (!subject) return alert('Choose a subject name (or type a custom one).');
         if (!teacher) return alert('Enter the subject teacher.');
-        const pasteHTML = document.getElementById('exm-editor-paste').innerHTML.trim();
-        const typeHTML = document.getElementById('exm-editor-type').innerHTML.trim();
-        const html = S.tab === 'type' ? typeHTML : S.tab === 'paste' ? pasteHTML : (pasteHTML || typeHTML);
+        const pasteEl = document.getElementById('exm-editor-paste');
+        const typeEl = document.getElementById('exm-editor-type');
+        const pasteHTMLv = pasteEl ? pasteEl.innerHTML.trim() : '';
+        const typeHTMLv = typeEl ? typeEl.innerHTML.trim() : '';
+        const html = S.tab === 'type' ? typeHTMLv : S.tab === 'paste' ? pasteHTMLv : (pasteHTMLv || typeHTMLv);
         const hasFile = !!S.file;
         if (!hasFile && (!html || html === '<br>')) return alert('Add the exam content: upload a file, paste from Word, or type the paper.');
+
         const list = papers();
         const existing = S.editId ? list.find(x => x.id === S.editId) : null;
         const id = existing ? existing.id : 'exm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -573,33 +737,48 @@ console.log("✅ exams.js loaded successfully!");
             instructions: document.getElementById('exm-instructions').value.trim(),
             status: document.getElementById('exm-status').value,
             source, fileName: hasFile ? S.file.name : '', fileSize: hasFile ? S.file.size : 0,
-            html: sanitize(html), year: S.year, term: S.term,
+            fileMime: hasFile ? (S.file.mime || '') : '',
+            hasFile, fileCloud: existing ? !!existing.fileCloud : false,
+            uploadedBy: officer(), html: sanitize(html), year: S.year, term: S.term,
             order: existing ? existing.order : list.filter(x => x.classId === c.id).length + 1,
             updatedAt: Date.now()
         };
+
+        const btn = document.getElementById('exm-save-btn');
+        const prog = document.getElementById('exm-upload-progress');
         if (hasFile && S.file.data) {
-            if (!setFile(id, S.file.data)) { alert('Device storage is full — the file could not be kept. The subject was saved with its text content instead.'); p.source = p.html ? 'paste' : p.source; p.fileName = ''; p.fileSize = 0; }
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Uploading…'; }
+            try {
+                await cloudUpload(id, S.file.data, { name: p.fileName, size: p.fileSize, mime: p.fileMime },
+                    (d, t) => { if (prog) prog.innerHTML = progressHTML(d, t, 'Uploading to cloud'); });
+                await cacheSet(id, S.file.data);
+                p.fileCloud = true;
+                S.pending.delete(id);
+            } catch (e) {
+                await enqueue(id, S.file.data, { name: p.fileName, size: p.fileSize, mime: p.fileMime });
+                p.fileCloud = false;
+                if (prog) prog.innerHTML = `<p class="exm-note-warn">📱 Saved on this device. It will upload automatically when the connection returns.</p>`;
+            }
+            if (btn) { btn.disabled = false; btn.textContent = '💾 Save Exam'; }
+        } else if (!hasFile && existing && existing.hasFile) {
+            await cloudDelete(id); await cacheDel(id);
+            p.fileCloud = false;
         }
+
         if (existing) list[list.indexOf(existing)] = p; else list.push(p);
         savePapers(list);
         UI.exmCloseEditor();
         render();
         UI.toast(`${subject} exam saved for ${c.name}`, 'success');
+        drainQueue();
     }
 
-    // ---------- preview ----------
-    function openPreview(id) {
-        ensureChrome();
-        const p = papers().find(x => x.id === id); if (!p) return;
-        S.previewId = id;
+    // ================= PREVIEW =================
+    function previewShell(p, inner) {
         const wrap = document.getElementById('exm-preview');
-        const data = p.source === 'pdf' ? getFile(p.id) : null;
-        const inner = data
-            ? `<iframe class="exm-pdf" src="${blobFromData(data)}" title="${esc(p.subject)} PDF"></iframe>`
-            : `<div class="exm-a4-scroll"><div class="exm-a4"><style>${A4_CSS}</style>${paperHTML(p)}</div></div>`;
         wrap.innerHTML = `
         <div class="exm-preview-bar">
-            <div><strong>${esc(p.subject)}</strong><span>${esc(p.className)} · ${esc(p.type)} · Term ${p.term}</span></div>
+            <div><strong>${esc(p.subject)}</strong><span>${esc(p.className)} · ${esc(p.type)} · Term ${p.term} ${fileBadge(p)}</span></div>
             <div class="exm-preview-actions">
                 <button class="btn btn-primary exm-sm" onclick="UI.exmPrint('${p.id}')">🖨️ Print</button>
                 <button class="btn exm-ghost exm-sm" onclick="UI.exmDownload('${p.id}')">⬇️ Download</button>
@@ -610,8 +789,50 @@ console.log("✅ exams.js loaded successfully!");
         </div>${inner}`;
         wrap.classList.add('open');
     }
+    async function openPreview(id) {
+        ensureChrome();
+        const p = papers().find(x => x.id === id); if (!p) return;
+        S.previewId = id;
+        if (!p.hasFile) {
+            previewShell(p, `<div class="exm-a4-scroll"><div class="exm-a4"><style>${A4_CSS}</style>${paperHTML(p)}</div></div>`);
+            return;
+        }
+        previewShell(p, `<div class="exm-loading"><div class="exm-spinner"></div><p id="exm-load-msg">Fetching exam file from cloud…</p><div id="exm-load-bar"></div></div>`);
+        let url = null;
+        try {
+            url = await ensureFile(id, (d, t) => {
+                const bar = document.getElementById('exm-load-bar');
+                if (bar) bar.innerHTML = progressHTML(d, t, 'Downloading');
+            });
+        } catch (e) { url = null; }
+        if (S.previewId !== id) return;
+        if (url && p.source === 'pdf') {
+            previewShell(p, `<iframe class="exm-pdf" src="${blobFromData(url)}" title="${esc(p.subject)} PDF"></iframe>`);
+            render();
+            return;
+        }
+        if (url && p.source === 'word' && !(p.html && p.html.trim())) {
+            previewShell(p, `<div class="exm-a4-scroll"><div class="exm-a4">
+                <div class="exm-word-note"><div class="exm-empty-icon">📘</div>
+                <h3>${esc(p.fileName)}</h3>
+                <p>This Word file is synced and ready. Browsers cannot render <b>.doc/.docx</b> inline — download the original, or paste its text into this subject to print it as an A4 paper.</p>
+                <div style="display:flex;gap:.5rem;justify-content:center;flex-wrap:wrap;">
+                    <button class="btn btn-primary" onclick="UI.exmDownload('${p.id}')">⬇️ Download original</button>
+                    <button class="btn exm-ghost" onclick="UI.exmOpenEditor('${p.id}')">📋 Paste text instead</button>
+                </div></div></div></div>`);
+            render();
+            return;
+        }
+        if (p.html && p.html.trim()) {
+            previewShell(p, `<div class="exm-a4-scroll"><div class="exm-a4"><style>${A4_CSS}</style>${paperHTML(p)}</div></div>`);
+            return;
+        }
+        previewShell(p, `<div class="exm-loading"><div class="exm-empty-icon">☁️</div>
+            <p>The file has not reached the cloud yet. It uploads automatically from <b>${esc(p.uploadedBy || 'the uploader')}</b>'s device once it is online.</p>
+            <button class="btn btn-primary exm-sm" onclick="UI.exmPreview('${p.id}')">🔄 Check again</button></div>`);
+    }
 
-    // ---------- undo ----------
+    // ================= UNDO =================
     function paintUndo() {
         const u = document.getElementById('exams-undo'); if (!u) return;
         if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
@@ -640,9 +861,11 @@ console.log("✅ exams.js loaded successfully!");
         document.getElementById('exams-screen').style.display = 'block';
         UI.currentScreen = 'exams-screen';
         render(); syncActive();
+        refreshCacheIndex().then(() => { if (UI.currentScreen === 'exams-screen') render(); });
+        drainQueue();
     }
 
-    // ---------- navigation integration ----------
+    // ================= NAV INTEGRATION =================
     const origModule = UI.navigateToModule.bind(UI);
     UI.navigateToModule = function (m) {
         if (m === 'exams') { showExams(); return; }
@@ -663,9 +886,12 @@ console.log("✅ exams.js loaded successfully!");
     const origRemote = UI.onRemoteUpdate ? UI.onRemoteUpdate.bind(UI) : null;
     UI.onRemoteUpdate = function (key) {
         if (origRemote) origRemote(key);
-        if (UI.currentScreen === 'exams-screen' && (key === 'exam_papers' || key === 'exam_views' || key === 'classes')) render();
+        if (UI.currentScreen === 'exams-screen' && (key === 'exam_papers' || key === 'exam_views' || key === 'exam_upload_queue' || key === 'classes')) render();
     };
+    window.addEventListener('online', () => drainQueue());
+    setInterval(() => { if (queue().length && navigator.onLine) drainQueue(); }, 20000);
 
+    // ================= PUBLIC API =================
     Object.assign(UI, {
         openExams() { S.view = 'classes'; S.selected.clear(); showExams(); },
         renderExams: render,
@@ -675,7 +901,6 @@ console.log("✅ exams.js loaded successfully!");
         exmBack() { S.view = 'classes'; S.selected.clear(); render(); },
         exmToggle(id, on) { on ? S.selected.add(id) : S.selected.delete(id); renderClass(); },
         exmClearSel() { S.selected.clear(); renderClass(); },
-        exmToggleAll() { const rows = subjectRows(classPapers(S.classId)); const all = rows.every(p => S.selected.has(p.id)); rows.forEach(p => all ? S.selected.delete(p.id) : S.selected.add(p.id)); renderClass(); },
         exmDragStart(e, id) { S.dragId = id; e.dataTransfer.effectAllowed = 'move'; e.currentTarget.classList.add('dragging'); },
         exmDragOver(e) { e.preventDefault(); e.currentTarget.classList.add('drag-over'); },
         exmDragEnd() { document.querySelectorAll('.exm-row').forEach(r => r.classList.remove('dragging', 'drag-over')); },
@@ -699,32 +924,56 @@ console.log("✅ exams.js loaded successfully!");
             ['upload', 'paste', 'type'].forEach(k => { const el = document.getElementById('exm-panel-' + k); if (el) el.style.display = k === t ? 'block' : 'none'; });
         },
         exmCmd(cmd) { document.execCommand(cmd, false, null); },
-        exmHeading(tag, k) { const ed = document.getElementById('exm-editor-' + k); ed.focus(); document.execCommand('formatBlock', false, tag); },
+        exmHeading(tag, k) { const ed = document.getElementById('exm-editor-' + k); if (ed) { ed.focus(); document.execCommand('formatBlock', false, tag); } },
         exmTable(k) {
-            const ed = document.getElementById('exm-editor-' + k); ed.focus();
+            const ed = document.getElementById('exm-editor-' + k); if (!ed) return; ed.focus();
             document.execCommand('insertHTML', false, '<table border="1" cellspacing="0" cellpadding="6"><tr><th>Column 1</th><th>Column 2</th></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td></tr></table><p><br></p>');
         },
-        exmSubjectPick(v) { const o = document.getElementById('exm-subject-other'); o.style.display = v === '__other' ? 'block' : 'none'; if (v === '__other') o.focus(); },
-        exmBrowse() { document.getElementById('exm-file').click(); },
+        exmSubjectPick(v) { const o = document.getElementById('exm-subject-other'); if (!o) return; o.style.display = v === '__other' ? 'block' : 'none'; if (v === '__other') o.focus(); },
+        exmBrowse() { const i = document.getElementById('exm-file'); if (i) i.click(); },
         exmFileInput(inp) { handleFile(inp.files[0]); inp.value = ''; },
         exmDropFile(e) { e.preventDefault(); e.currentTarget.classList.remove('over'); handleFile(e.dataTransfer.files[0]); },
-        exmRemoveFile() { S.file = null; document.getElementById('exm-fileinfo').innerHTML = ''; },
+        exmRemoveFile() { S.file = null; const i = document.getElementById('exm-fileinfo'); if (i) i.innerHTML = ''; },
         exmSave: saveExam,
+        exmRetryUploads() { drainQueue(); UI.toast('Retrying pending uploads…', 'info'); },
+        async exmFetchAll() {
+            const list = classPapers(S.classId).filter(p => p.hasFile && p.fileCloud);
+            if (!list.length) return UI.toast('No cloud files to fetch for this class', 'info');
+            let ok = 0;
+            for (let i = 0; i < list.length; i++) {
+                UI.toast(`Fetching ${i + 1}/${list.length}: ${list[i].subject}`, 'info');
+                try { if (await ensureFile(list[i].id)) ok++; } catch (e) {}
+            }
+            render();
+            UI.toast(`${ok} exam file(s) ready offline on this device`, 'success');
+        },
         exmPreview: openPreview,
         exmClosePreview() { const w = document.getElementById('exm-preview'); if (w) { w.classList.remove('open'); w.innerHTML = ''; } S.previewId = null; },
-        exmPrint(id) {
+        async exmPrint(id) {
             const p = papers().find(x => x.id === id); if (!p) return;
-            if (p.source === 'pdf' && printOriginal(p)) { UI.toast('Sending original PDF to printer…', 'info'); return; }
-            printHTML(paperHTML(p, true));
+            if (p.hasFile && p.source === 'pdf') {
+                UI.toast('Preparing PDF for printing…', 'info');
+                let url = null; try { url = await ensureFile(id); } catch (e) {}
+                if (url) { printBlob(blobFromData(url)); }
+                else if (p.html && p.html.trim()) { printHTML(paperHTML(p)); }
+                else return alert('The PDF has not reached this device yet. Check the connection and try again.');
+            } else {
+                printHTML(paperHTML(p));
+            }
             const list = papers(); const rec = list.find(x => x.id === id);
             if (rec && rec.status === 'ready') { rec.status = 'printed'; rec.updatedAt = Date.now(); savePapers(list); render(); }
         },
-        exmDownload(id) {
+        async exmDownload(id) {
             const p = papers().find(x => x.id === id); if (!p) return;
-            const data = getFile(p.id);
-            if (data && p.fileName) {
-                const a = document.createElement('a'); a.href = data; a.download = p.fileName; a.click();
-                UI.toast('Original file downloaded', 'success'); return;
+            if (p.hasFile) {
+                UI.toast('Preparing download…', 'info');
+                let url = null; try { url = await ensureFile(id); } catch (e) {}
+                if (url) {
+                    const a = document.createElement('a'); a.href = url; a.download = p.fileName || (fileNameFor(p) + (p.source === 'pdf' ? '.pdf' : '.docx'));
+                    document.body.appendChild(a); a.click(); a.remove();
+                    render(); UI.toast('Original file downloaded', 'success'); return;
+                }
+                if (!p.html || !p.html.trim()) return alert('The file has not reached this device yet. Check the connection and try again.');
             }
             renderPdfFromHTML(paperHTML(p), fileNameFor(p));
             UI.toast('Generating PDF…', 'info');
@@ -738,26 +987,28 @@ console.log("✅ exams.js loaded successfully!");
         exmCopyLink(id) {
             const p = papers().find(x => x.id === id); if (!p) return;
             const link = `${location.origin}${location.pathname}#exams/${p.classId}/${p.id}`;
-            navigator.clipboard?.writeText(link).then(() => UI.toast('Link copied — paste to share', 'success')).catch(() => prompt('Copy this link:', link));
+            if (navigator.clipboard) navigator.clipboard.writeText(link).then(() => UI.toast('Link copied — paste to share', 'success')).catch(() => prompt('Copy this link:', link));
+            else prompt('Copy this link:', link);
         },
         exmDelete(id) {
             const p = papers().find(x => x.id === id); if (!p) return;
-            UI.showConfirm(`Delete the ${p.subject} exam for ${p.className}?\n\nThis removes the paper and its attached file.`, () => {
-                const data = getFile(id);
-                savePapers(papers().filter(x => x.id !== id)); delFile(id);
+            UI.showConfirm(`Delete the ${p.subject} exam for ${p.className}?\n\nThis removes the paper and its file from every device.`, async () => {
+                const data = await cacheGet(id);
+                savePapers(papers().filter(x => x.id !== id));
+                await cloudDelete(id); await cacheDel(id);
                 S.selected.delete(id);
-                S.undo = { label: `${p.subject} exam deleted`, apply: () => { const l = papers(); l.push(p); savePapers(l); if (data) setFile(id, data); render(); } };
+                S.undo = { label: `${p.subject} exam deleted`, apply: async () => { const l = papers(); l.push(p); savePapers(l); if (data) await cacheSet(id, data); render(); } };
                 render(); paintUndo(); UI.toast('Exam deleted', 'danger');
             });
         },
         exmBulkDelete() {
             const ids = [...S.selected]; if (!ids.length) return;
-            UI.showConfirm(`Delete ${ids.length} exam subject(s)?`, () => {
+            UI.showConfirm(`Delete ${ids.length} exam subject(s) from every device?`, async () => {
                 const removed = papers().filter(p => ids.includes(p.id));
-                const files = removed.map(p => [p.id, getFile(p.id)]);
                 savePapers(papers().filter(p => !ids.includes(p.id)));
-                ids.forEach(delFile); S.selected.clear();
-                S.undo = { label: `${removed.length} exam(s) deleted`, apply: () => { const l = papers(); removed.forEach(p => l.push(p)); savePapers(l); files.forEach(([i, d]) => d && setFile(i, d)); render(); } };
+                for (const id of ids) { await cloudDelete(id); await cacheDel(id); }
+                S.selected.clear();
+                S.undo = { label: `${removed.length} exam(s) deleted`, apply: () => { const l = papers(); removed.forEach(p => l.push(p)); savePapers(l); render(); } };
                 render(); paintUndo();
             });
         },
@@ -766,21 +1017,34 @@ console.log("✅ exams.js loaded successfully!");
             list.forEach(p => { if (S.selected.has(p.id)) { p.status = 'ready'; p.updatedAt = Date.now(); n++; } });
             savePapers(list); S.selected.clear(); render(); UI.toast(`${n} exam(s) marked Ready`, 'success');
         },
-        exmBulkPrint() {
+        async exmBulkPrint() {
             const sel = papers().filter(p => S.selected.has(p.id));
             if (!sel.length) return;
-            printHTML(sel.map(p => paperHTML(p, true)).join(''));
+            const htmlOnes = sel.filter(p => p.html && p.html.trim());
+            const pdfOnes = sel.filter(p => p.hasFile && p.source === 'pdf' && !(p.html && p.html.trim()));
+            if (htmlOnes.length) printHTML(htmlOnes.map(p => paperHTML(p)).join(''));
+            for (const p of pdfOnes) {
+                let url = null; try { url = await ensureFile(p.id); } catch (e) {}
+                if (url) printBlob(blobFromData(url));
+            }
             UI.toast(`Printing ${sel.length} paper(s)…`, 'info');
         },
-        exmPrintAll() {
+        async exmPrintAll() {
             const ready = classPapers(S.classId).filter(p => p.status === 'ready' || p.status === 'printed');
             if (!ready.length) return alert('No Ready exams to print for this class yet. Mark subjects as Ready first.');
-            printHTML(ready.map(p => paperHTML(p, true)).join(''));
+            const htmlOnes = ready.filter(p => p.html && p.html.trim());
+            const pdfOnes = ready.filter(p => p.hasFile && p.source === 'pdf' && !(p.html && p.html.trim()));
+            if (htmlOnes.length) printHTML(htmlOnes.map(p => paperHTML(p)).join(''));
+            for (const p of pdfOnes) {
+                UI.toast(`Fetching ${p.subject}…`, 'info');
+                let url = null; try { url = await ensureFile(p.id); } catch (e) {}
+                if (url) printBlob(blobFromData(url));
+            }
             UI.toast(`Printing ${ready.length} Ready paper(s) — each starts on a new page`, 'info');
         },
         exmDownloadAll() {
-            const ready = classPapers(S.classId).filter(p => p.status === 'ready' || p.status === 'printed');
-            if (!ready.length) return alert('No Ready exams to download yet.');
+            const ready = classPapers(S.classId).filter(p => (p.status === 'ready' || p.status === 'printed') && p.html && p.html.trim());
+            if (!ready.length) return alert('No Ready papers with printable content yet.');
             const c = cls(S.classId);
             renderPdfFromHTML(ready.map(p => paperHTML(p)).join(''), `${c.name.replace(/\s+/g, '-')}_All-Exams_Term-${S.term}`);
             UI.toast('Building combined PDF…', 'info');
@@ -804,4 +1068,5 @@ console.log("✅ exams.js loaded successfully!");
 
     ensureSidebar();
     seed();
+    refreshCacheIndex();
 })();
