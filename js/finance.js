@@ -1,5 +1,5 @@
-// js/finance.js — Finance: class fee list, payment drawer, receipts, per-class fee setup, trends.
-// Uses the existing design system, sidebar, header, Store/Sync and role rules. No redesign.
+// js/finance.js — Finance: Ghanaian class structure (Creche → JHS), class fee list,
+// payment drawer, receipts, per-class fee setup, trends. No sample-data seeding.
 console.log("✅ finance.js loaded successfully!");
 
 (function () {
@@ -8,7 +8,7 @@ console.log("✅ finance.js loaded successfully!");
     const S = {
         tab: 'classlist',
         year: '', term: 1, classId: '', search: '',
-        drawerId: null, receipt: null, undo: null,
+        drawerId: null, receipt: null, undo: null, undoTimer: null,
         setupClass: '', editClass: '', editRows: [],
         period: 'daily'
     };
@@ -32,20 +32,10 @@ console.log("✅ finance.js loaded successfully!");
         logo: 'images/Mount-Zion-Royal-Complex-Crest.png'
     };
 
-    function finLabel(name) {
-        return String(name)
-            .replace(/^Creche$/i, 'Preschool 1')
-            .replace(/^Nursery 1$/i, 'Preschool 2')
-            .replace(/^Nursery 2$/i, 'Preschool 3')
-            .replace(/^Basic /i, 'Primary ');
-    }
-    function groupOf(name) {
-        const d = getDepartment(name);
-        if (d === 'Pre-School') return 'Preschool';
-        if (d === 'JHS') return 'JHS';
-        if (d === 'Lower Primary' || d === 'Upper Primary') return 'Primary';
-        return 'Other';
-    }
+    // Ghanaian class names exactly as stored: Creche, Nursery 1-2, KG 1-2, Basic 1-6, JHS 1-3
+    function finLabel(name) { return String(name || ''); }
+    function groupOf(name) { return getDepartment(name); }
+
     function termOf(dateStr) {
         const d = new Date(dateStr + 'T00:00');
         const m = d.getMonth(), y = d.getFullYear();
@@ -85,8 +75,9 @@ console.log("✅ finance.js loaded successfully!");
         classes().forEach(c => {
             const g = groupOf(c.name);
             const base = g === 'JHS' ? [70000, 32000, 28000, 18000, 12000]
-                : g === 'Primary' ? [60000, 30000, 25000, 15000, 10000]
-                : g === 'Preschool' ? [45000, 26000, 20000, 12000, 8000]
+                : g === 'Upper Primary' ? [60000, 30000, 25000, 15000, 10000]
+                : g === 'Lower Primary' ? [55000, 28000, 23000, 14000, 9000]
+                : g === 'Pre-School' ? [45000, 26000, 20000, 12000, 8000]
                 : [50000, 28000, 22000, 14000, 9000];
             m[c.id] = ['Tuition', 'Feeding', 'Transport', 'Books & Levies', 'Other']
                 .map((n, i) => ({ id: 'cfi_' + c.id + '_' + i, name: n, amount: base[i] }));
@@ -203,7 +194,7 @@ console.log("✅ finance.js loaded successfully!");
     function classOptions() {
         const groups = {};
         classes().forEach(c => { (groups[groupOf(c.name)] = groups[groupOf(c.name)] || []).push(c); });
-        return ['Preschool', 'KG', 'Primary', 'JHS', 'Other'].filter(g => groups[g]).map(g =>
+        return ['Pre-School', 'Lower Primary', 'Upper Primary', 'JHS', 'General'].filter(g => groups[g]).map(g =>
             `<optgroup label="${g}">${groups[g].map(c => `<option value="${c.id}" ${S.classId === c.id ? 'selected' : ''}>${esc(finLabel(c.name))}</option>`).join('')}</optgroup>`).join('');
     }
 
@@ -241,10 +232,6 @@ console.log("✅ finance.js loaded successfully!");
                 <label>Search student</label>
                 <input id="fin-search" class="form-input" placeholder="🔍 Name or Student ID…" value="${esc(S.search)}" oninput="UI.finSet('search', this.value)">
             </div>
-            <div class="fin-filter fin-filter-actions">
-                <label>&nbsp;</label>
-                <button class="btn fin-view-btn" onclick="UI.finSeedDemo()">🧪 Sample data</button>
-            </div>
         </div>
 
         <div class="stats-grid fin-stats4">
@@ -279,7 +266,7 @@ console.log("✅ finance.js loaded successfully!");
                             <td data-label="Balance" class="fin-bal" style="color:${r.balance > 0 ? 'var(--color-danger)' : r.balance < 0 ? 'var(--fin-violet)' : 'var(--fin-success)'}">${money(r.balance)}</td>
                             <td data-label="Status"><span class="fin-status fin-st-${r.status.toLowerCase()}">${r.status}</span></td>
                             <td data-label="Action"><button class="btn fin-view-btn" onclick="event.stopPropagation();UI.finOpenDrawer('${r.id}')">${canRecord() ? 'View / Pay' : 'View'}</button></td>
-                        </tr>`).join('') : `<tr><td colspan="7" class="fin-empty">No students match this view. Add students in the Feeding Fee class portal, or load sample data to test.</td></tr>`}
+                        </tr>`).join('') : `<tr><td colspan="7" class="fin-empty">No students in this class yet. Add students in the Feeding Fee class portal — the same names appear here.</td></tr>`}
                     </tbody>
                     ${rows.length ? `<tfoot><tr>
                         <td data-label="Total"><strong>Class Total</strong></td><td></td>
@@ -494,7 +481,6 @@ console.log("✅ finance.js loaded successfully!");
         }, 350);
     }
 
-    // js/finance.js — REPLACE the entire existing paintUndo() function with this:
     function paintUndo() {
         const u = document.getElementById('finance-undo');
         if (!u) return;
@@ -523,62 +509,61 @@ console.log("✅ finance.js loaded successfully!");
         u.onmouseleave = () => { bar.style.animationPlayState = 'running'; arm(); };
     }
 
-    function seedDemo(classId) {
-        const cid = classId || S.classId;
-        const list = classes();
-        const cls = list.find(c => c.id === cid);
-        if (!cls) return;
-        const names = [
-            ['Kwame Mensah', 'boy'], ['Ama Serwaa Boateng', 'girl'], ['Yaw Owusu', 'boy'], ['Efua Ansah', 'girl'],
-            ['Kojo Antwi', 'boy'], ['Adjoa Larbi', 'girl'], ['Nii Armah Quartey', 'boy'], ['Dede Nyarko', 'girl'],
-            ['Kofi Adjei', 'boy'], ['Abena Owusu', 'girl'], ['Yaw Darko', 'boy'], ['Esi Nyarko', 'girl']
-        ];
-        ensureItems();
-        const items = getItems(cid);
-        const total = items.reduce((s, i) => s + i.amount, 0);
-        let seq = Store.get('receipt_seq') || 0;
-        let sidSeq = Store.get('sid_seq') || 0;
-        const yr = String(new Date().getFullYear()).slice(2);
-        const pays = payments();
-        const now = new Date();
-        const mk = (stu, fraction, when, method, officer) => {
-            const amount = Math.round(total * fraction);
-            seq++;
-            const no = `RCP-${now.getFullYear()}-${String(seq).padStart(4, '0')}`;
-            let remaining = amount; const alloc = [];
-            items.forEach(it => {
-                if (remaining <= 0) return;
-                const take = Math.min(remaining, it.amount);
-                alloc.push({ itemId: it.id, name: it.name, amount: take });
-                remaining -= take;
+    function buckets(period) {
+        const now = new Date(); const out = [];
+        if (period === 'daily') {
+            const day = (now.getDay() + 6) % 7;
+            const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day);
+            ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach((n, i) => {
+                const d = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i);
+                out.push({ label: n, test: t => dstr(new Date(t)) === dstr(d) });
             });
-            pays.push({
-                id: 'pay_demo_' + stu.id + '_' + seq, studentId: stu.id, amount,
-                date: dstr(when), time: '09:' + String(10 + seq % 40).padStart(2, '0'),
-                method, note: 'Sample payment', officer, receiptNo: no,
-                term: S.term, year: S.year, alloc
+        } else if (period === 'weekly') {
+            const day = (now.getDay() + 6) % 7;
+            const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day);
+            for (let i = 5; i >= 0; i--) {
+                const s = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - i * 7);
+                const e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 7);
+                out.push({ label: s.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }), test: t => t >= s.getTime() && t < e.getTime() });
+            }
+        } else {
+            ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].forEach((n, m) => {
+                out.push({ label: n, test: t => { const d = new Date(t); return d.getFullYear() === now.getFullYear() && d.getMonth() === m; } });
             });
-        };
-        names.forEach((n, i) => {
-            sidSeq++;
-            const stu = {
-                id: 'student_demo_' + cid + '_' + i, sid: `MZRC-${yr}-${String(sidSeq).padStart(3, '0')}`,
-                name: n[0], gender: n[1], fee: cls.fee, demo: true
-            };
-            cls.students = cls.students || [];
-            cls.students.push(stu);
-            const d1 = new Date(now.getFullYear(), now.getMonth(), Math.max(1, now.getDate() - 20));
-            const d2 = new Date(now.getFullYear(), now.getMonth(), Math.max(1, now.getDate() - 6));
-            if (i < 4) { mk(stu, 0.5, d1, 'Cash', 'cashier1'); mk(stu, 0.5, d2, 'Mobile Money', 'cashier1'); }
-            else if (i < 9) { mk(stu, i === 4 ? 0.4 : 0.25, d1, i % 2 ? 'Mobile Money' : 'Cash', 'cashier1'); if (i === 4) mk(stu, 0.2, d2, 'Bank Transfer', 'admin'); }
-        });
-        Store.set('receipt_seq', seq);
-        Store.set('sid_seq', sidSeq);
-        Store.set('classes', list);
-        Store.set('student_fee_payments', pays);
-        if (UI.reconcileBoardWithClasses) UI.reconcileBoardWithClasses();
-        renderMain();
-        UI.toast('Sample class loaded — 12 students with mixed payment statuses', 'success');
+        }
+        return out;
+    }
+    function classOfPayment(p) {
+        for (const c of classes()) if ((c.students || []).some(s => s.id === p.studentId)) return c.id;
+        return '';
+    }
+    function renderTrends() {
+        const host = document.getElementById('finance-trends-view');
+        if (!host) return;
+        const bks = buckets(S.period);
+        const series = bks.map(b => payments().filter(p => (!S.classId || classOfPayment(p) === S.classId) && b.test(payTime(p))).reduce((s, p) => s + p.amount, 0));
+        const W = 560, H = 210, pad = 30, bw = (W - pad * 2) / series.length;
+        const max = Math.max(...series, 1);
+        const bars = series.map((v, i) => {
+            const h = Math.max((v / max) * (H - 62), 3);
+            const x = pad + i * bw + bw * 0.2, y = H - 32 - h;
+            return `<g class="fin-bar-g"><rect x="${x}" y="${y}" width="${bw * 0.6}" height="${h}" rx="6" style="fill:var(--fin-c${(i % 8) + 1})"></rect>
+                <text x="${x + bw * 0.3}" y="${y - 7}" class="fin-bar-val">${v >= 100000 ? (v / 100000).toFixed(1) + 'k' : (v / 100).toFixed(0)}</text>
+                <text x="${x + bw * 0.3}" y="${H - 10}" class="fin-bar-lbl">${bks[i].label}</text></g>`;
+        }).join('');
+        host.innerHTML = `
+        <div class="fin-card">
+            <div class="fin-card-head"><h3>Fees Collection — ${esc(finLabel((classes().find(c => c.id === S.classId) || {}).name || 'All Classes'))}</h3>
+                <select class="form-select fin-select" onchange="UI.finSet('period', this.value)">
+                    <option value="daily" ${S.period === 'daily' ? 'selected' : ''}>Daily</option>
+                    <option value="weekly" ${S.period === 'weekly' ? 'selected' : ''}>Weekly</option>
+                    <option value="monthly" ${S.period === 'monthly' ? 'selected' : ''}>Monthly</option>
+                </select>
+            </div>
+            <svg viewBox="0 0 ${W} ${H}" class="fin-chart" role="img" aria-label="Fees collection chart">
+                <line x1="${pad}" y1="${H - 32}" x2="${W - pad}" y2="${H - 32}" class="fin-axis"/>${bars}
+            </svg>
+        </div>`;
     }
 
     function renderSetup() {
@@ -613,63 +598,6 @@ console.log("✅ finance.js loaded successfully!");
                 <button class="btn btn-primary" onclick="UI.finSaveClassFees()">💾 Save fees</button>
             </div>
         </div>`;
-    }
-
-    function buckets(period) {
-        const now = new Date(); const out = [];
-        if (period === 'daily') {
-            const day = (now.getDay() + 6) % 7;
-            const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day);
-            ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach((n, i) => {
-                const d = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i);
-                out.push({ label: n, test: t => dstr(new Date(t)) === dstr(d) });
-            });
-        } else if (period === 'weekly') {
-            const day = (now.getDay() + 6) % 7;
-            const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day);
-            for (let i = 5; i >= 0; i--) {
-                const s = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() - i * 7);
-                const e = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 7);
-                out.push({ label: s.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }), test: t => t >= s.getTime() && t < e.getTime() });
-            }
-        } else {
-            ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].forEach((n, m) => {
-                out.push({ label: n, test: t => { const d = new Date(t); return d.getFullYear() === now.getFullYear() && d.getMonth() === m; } });
-            });
-        }
-        return out;
-    }
-    function renderTrends() {
-        const host = document.getElementById('finance-trends-view');
-        if (!host) return;
-        const bks = buckets(S.period);
-        const series = bks.map(b => payments().filter(p => (!S.classId || classOfPayment(p) === S.classId) && b.test(payTime(p))).reduce((s, p) => s + p.amount, 0));
-        const W = 560, H = 210, pad = 30, bw = (W - pad * 2) / series.length;
-        const max = Math.max(...series, 1);
-        const bars = series.map((v, i) => {
-            const h = Math.max((v / max) * (H - 62), 3);
-            const x = pad + i * bw + bw * 0.2, y = H - 32 - h;
-            return `<g class="fin-bar-g"><rect x="${x}" y="${y}" width="${bw * 0.6}" height="${h}" rx="6" style="fill:var(--fin-c${(i % 8) + 1})"></rect>
-                <text x="${x + bw * 0.3}" y="${y - 7}" class="fin-bar-val">${v >= 100000 ? (v / 100000).toFixed(1) + 'k' : (v / 100).toFixed(0)}</text>
-                <text x="${x + bw * 0.3}" y="${H - 10}" class="fin-bar-lbl">${bks[i].label}</text></g>`;
-        }).join('');
-        host.innerHTML = `
-        <div class="fin-card">
-            <div class="fin-card-head"><h3>Fees Collection — ${esc(finLabel((classes().find(c => c.id === S.classId) || {}).name || 'All Classes'))}</h3>
-                <select class="form-select fin-select" onchange="UI.finSet('period', this.value)">
-                    <option value="daily" ${S.period === 'daily' ? 'selected' : ''}>Daily</option>
-                    <option value="weekly" ${S.period === 'weekly' ? 'selected' : ''}>Weekly</option>
-                    <option value="monthly" ${S.period === 'monthly' ? 'selected' : ''}>Monthly</option>
-                </select>
-            </div>
-            <svg viewBox="0 0 ${W} ${H}" class="fin-chart" role="img" aria-label="Fees collection chart">
-                <line x1="${pad}" y1="${H - 32}" x2="${W - pad}" y2="${H - 32}" class="fin-axis"/>${bars}
-            </svg>
-        </div>`;
-    }
-    function classOfPayment(p) {
-        for (const c of classes()) if ((c.students || []).some(s => s.id === p.studentId)) return c.id;
-        return '';
     }
 
     function showFinance() {
@@ -737,11 +665,6 @@ console.log("✅ finance.js loaded successfully!");
             UI.closeSidebar();
             if (role() === 'admin' || role() === 'cashier' || sessionStorage.getItem('fin_unlocked') === '1') {
                 ensureChrome();
-                if (!Store.get('finance_demo_seeded') && classes().every(c => !(c.students || []).length)) {
-                    Store.set('finance_demo_seeded', true);
-                    ensureDefaults();
-                    seedDemo(S.classId);
-                }
                 showFinance();
                 return;
             }
@@ -795,9 +718,6 @@ console.log("✅ finance.js loaded successfully!");
         },
         switchSchoolFeesTab(tab) { UI.switchFinanceTab(tab === 'setup' ? 'setup' : tab === 'reports' || tab === 'payment' || tab === 'ledger' ? 'classlist' : tab); },
         finSet(k, v) { S[k] = v; if (k === 'classId') { S.setupClass = ''; S.editClass = ''; } renderMain(); if (S.tab === 'trends') renderTrends(); },
-        finSeedDemo() {
-            UI.showConfirm('Load 12 sample Ghanaian students with mixed payment statuses into the selected class?\n\nExisting students are kept. You can remove all students later in Settings.', () => seedDemo(S.classId));
-        },
         finOpenDrawer(id) { S.drawerId = id; paintDrawer(); },
         finCloseDrawer() { S.drawerId = null; paintDrawer(); },
         finMethodChange() {
@@ -887,8 +807,6 @@ console.log("✅ finance.js loaded successfully!");
                 UI.toast('Payment deleted', 'danger');
             });
         },
-        // js/finance.js — inside the Object.assign(UI, { ... }) block, REPLACE the existing
-// finUndo() { ... }, line with these two methods:
         finUndo() {
             if (S.undoTimer) { clearTimeout(S.undoTimer); S.undoTimer = null; }
             if (S.undo) { S.undo.apply(); S.undo = null; paintUndo(); UI.toast('Restored', 'success'); }
