@@ -653,3 +653,20 @@ body {
 #fin-receipt-modal > div::-webkit-scrollbar{width:9px}
 #fin-receipt-modal > div::-webkit-scrollbar-track{background:#f1f5f9;border-radius:9px}
 #fin-receipt-modal > div::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--color-accent,#f59e0b),#d97706);border-radius:9px}
+/* css/style.css — append */
+.fin-fee-list{display:flex;flex-direction:column;gap:.7rem;max-height:380px;overflow-y:auto;padding-right:.3rem;
+  scrollbar-width:thin;scrollbar-color:var(--color-accent,#f59e0b) var(--color-bg,#f6f1e7)}
+.fin-fee-list::-webkit-scrollbar{width:9px}
+.fin-fee-list::-webkit-scrollbar-track{background:var(--color-bg,#f6f1e7);border-radius:9px}
+.fin-fee-list::-webkit-scrollbar-thumb{background:linear-gradient(180deg,var(--color-accent,#f59e0b),#d97706);border-radius:9px}
+.fin-fee-row{display:grid;grid-template-columns:1fr 150px 40px;gap:.6rem;align-items:center;
+  background:var(--color-surface,#fff);border:1px solid var(--color-border,#e5dcc9);border-radius:12px;padding:.6rem .7rem;
+  transition:border-color .15s, box-shadow .15s}
+.fin-fee-row:focus-within{border-color:var(--color-primary,#0f172a);box-shadow:0 0 0 3px rgba(15,23,42,.08)}
+.fin-fee-name{padding:.5rem .7rem;font-size:.88rem}
+.fin-fee-amt-wrap{display:flex;align-items:center;gap:.4rem}
+.fin-fee-amt{width:100%;padding:.5rem .6rem;font-size:.88rem;text-align:right}
+.fin-fee-del{justify-self:center}
+.fin-search:focus{outline:none;border-color:var(--color-primary,#0f172a);box-shadow:0 0 0 3px rgba(15,23,42,.12)}
+.fin-status.fin-nofees{color:#6b7280;background:#f1f5f9}
+@media (max-width:560px){ .fin-fee-row{grid-template-columns:1fr 110px 36px} }

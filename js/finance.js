@@ -1,6 +1,6 @@
-// js/finance.js — Finance module: per-class fees, class-filtered collection list,
-// partial payments + shareable/printable receipts, Daily/Weekly/Monthly chart,
-// teacher password gate, and role-locked settings.
+// js/finance.js — Finance module (fixed sidebar close, removed Record Payment & Student Ledger tabs,
+// focus-safe search, per-class custom fee labels + amounts, part-payments with share/print receipts,
+// Daily/Weekly/Monthly chart, teacher password gate, role-locked settings).
 console.log("✅ finance.js loaded successfully!");
 
 (function () {
@@ -10,7 +10,8 @@ console.log("✅ finance.js loaded successfully!");
         tab: 'dashboard', page: 1, pageSize: 6,
         search: '', classId: '', status: '', range: 'all', period: 'daily',
         sortKey: 'name', sortDir: 1,
-        selected: new Set(), drawerId: null, receipt: null, undo: null
+        selected: new Set(), drawerId: null, receipt: null, undo: null,
+        setupClass: '', editClass: '', editRows: []
     };
     UI.fin = S;
 
@@ -20,33 +21,31 @@ console.log("✅ finance.js loaded successfully!");
     const dstr = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const payTime = p => new Date(p.date + 'T' + (p.time || '00:00')).getTime();
     const classes = () => Store.get('classes') || [];
-    const feeTypes = () => Store.get('school_fee_types') || [];
     const payments = () => Store.get('student_fee_payments') || [];
-    const matrix = () => Store.get('class_fees') || {};
     const role = () => (UI.currentSession && UI.currentSession.role) || 'cashier';
     const canMoney = () => role() === 'admin' || role() === 'cashier';
 
-    function feeAmountFor(classId, typeId) {
-        const m = matrix();
-        if (m[classId] && typeof m[classId][typeId] === 'number') return m[classId][typeId];
-        const t = feeTypes().find(x => x.id === typeId);
-        return t ? t.amount : 0;
+    // ---- Per-class fee items (custom labels + amounts) ----
+    function itemMap() { return Store.get('class_fee_items') || {}; }
+    function getItems(cid) { return itemMap()[cid] || []; }
+    function setItems(cid, rows) { const m = itemMap(); m[cid] = rows; Store.set('class_fee_items', m); }
+    function ensureItems() {
+        if (Store.get('class_fee_items')) return;
+        const types = Store.get('school_fee_types') || [];
+        const matrix = Store.get('class_fees') || {};
+        const m = {};
+        classes().forEach(c => {
+            m[c.id] = types.map(t => ({
+                id: t.id, name: t.name,
+                amount: (matrix[c.id] && typeof matrix[c.id][t.id] === 'number') ? matrix[c.id][t.id] : t.amount
+            }));
+        });
+        Store.set('class_fee_items', m);
     }
-    function setClassFee(classId, typeId, pesewas) {
-        const m = matrix();
-        m[classId] = m[classId] || {};
-        m[classId][typeId] = pesewas;
-        Store.set('class_fees', m);
-    }
-
-    function ensureFeeTypes() {
-        if (!feeTypes().length) {
-            Store.set('school_fee_types', [
-                { id: 'fee_tuition', name: 'Tuition Fee', amount: 45000 },
-                { id: 'fee_activities', name: 'Activities Fee', amount: 12000 },
-                { id: 'fee_misc', name: 'Miscellaneous Fee', amount: 8000 }
-            ]);
-        }
+    function itemNameMap() {
+        const map = {};
+        classes().forEach(c => getItems(c.id).forEach(it => { map[it.id] = it.name; }));
+        return map;
     }
 
     function windowStart(range) {
@@ -56,7 +55,6 @@ console.log("✅ finance.js loaded successfully!");
         if (range === '30d') return t0.getTime() - 29 * 864e5;
         return 0;
     }
-
     function buckets(period) {
         const now = new Date(); const out = [];
         if (period === 'daily') {
@@ -83,36 +81,34 @@ console.log("✅ finance.js loaded successfully!");
         }
         return out;
     }
-
     function classOfPayment(p) {
         for (const c of classes()) if ((c.students || []).some(s => s.id === p.studentId)) return c.id;
         return '';
     }
 
     function rows() {
-        const types = feeTypes(); const pays = payments(); const start = windowStart(S.range);
+        const pays = payments(); const start = windowStart(S.range);
         const out = [];
         classes().forEach(cls => {
+            const items = getItems(cls.id);
             (cls.students || []).forEach(stu => {
                 const mine = pays.filter(p => p.studentId === stu.id);
                 const win = mine.filter(p => payTime(p) >= start);
-                const per = types.map(t => {
-                    const expected = feeAmountFor(cls.id, t.id);
-                    const paid = mine.filter(p => p.feeId === t.id).reduce((s, p) => s + p.amount, 0);
-                    const paidWin = win.filter(p => p.feeId === t.id).reduce((s, p) => s + p.amount, 0);
-                    return { id: t.id, name: t.name, expected, paid, paidWin, balance: Math.max(0, expected - paid) };
+                const per = items.map(it => {
+                    const paid = mine.filter(p => p.feeId === it.id).reduce((s, p) => s + p.amount, 0);
+                    const paidWin = win.filter(p => p.feeId === it.id).reduce((s, p) => s + p.amount, 0);
+                    return { id: it.id, name: it.name, expected: it.amount, paid, paidWin, balance: Math.max(0, it.amount - paid) };
                 });
                 const expected = per.reduce((s, x) => s + x.expected, 0);
                 const paid = per.reduce((s, x) => s + x.paid, 0);
                 const paidWin = per.reduce((s, x) => s + x.paidWin, 0);
-                const status = expected > 0 && paid >= expected ? 'Paid' : paid > 0 ? 'Pending' : 'Overdue';
+                const status = expected === 0 ? 'NoFees' : paid >= expected ? 'Paid' : paid > 0 ? 'Pending' : 'Overdue';
                 const last = mine.slice().sort((a, b) => payTime(b) - payTime(a))[0];
                 out.push({ id: stu.id, name: stu.name, classId: cls.id, className: cls.name, per, expected, paid, paidWin, balance: Math.max(0, expected - paid), status, date: last ? last.date : null });
             });
         });
         return out;
     }
-
     function filtered() {
         let r = rows();
         if (S.classId) r = r.filter(x => x.classId === S.classId);
@@ -122,6 +118,7 @@ console.log("✅ finance.js loaded successfully!");
         r.sort((a, b) => {
             if (S.sortKey === 'amount') return (a.paidWin - b.paidWin) * d;
             if (S.sortKey === 'balance') return (a.balance - b.balance) * d;
+            if (S.sortKey === 'expected') return (a.expected - b.expected) * d;
             if (S.sortKey === 'status') return a.status.localeCompare(b.status) * d;
             if (S.sortKey === 'class') return a.className.localeCompare(b.className) * d;
             return a.name.localeCompare(b.name) * d;
@@ -183,38 +180,40 @@ console.log("✅ finance.js loaded successfully!");
                 <div id="finance-tab-bar" style="display:flex;gap:.5rem;margin-bottom:1.5rem;border-bottom:2px solid var(--color-border);padding-bottom:.5rem;overflow-x:auto;"></div>
                 <div id="finance-dashboard-view"></div>
                 <div id="finance-setup-view" style="display:none;"></div>
-                <div id="finance-payment-view" style="display:none;"></div>
-                <div id="finance-ledger-view" style="display:none;"></div>
                 <div id="finance-reports-view" style="display:none;"></div>`;
         }
         return scr;
     }
-
     function renderTabs() {
         const bar = document.getElementById('finance-tab-bar');
         if (!bar) return;
         const tabs = [['dashboard', '📊 Dashboard']];
         if (role() === 'admin') tabs.push(['setup', '💰 Fee Setup']);
-        if (canMoney()) tabs.push(['payment', '💵 Record Payment']);
-        tabs.push(['ledger', '📋 Student Ledger'], ['reports', '📊 Reports']);
+        tabs.push(['reports', '📊 Reports']);
         if (!tabs.some(t => t[0] === S.tab)) S.tab = 'dashboard';
         bar.innerHTML = tabs.map(t => `<button class="tab-btn ${S.tab === t[0] ? 'active' : ''}" onclick="UI.switchFinanceTab('${t[0]}')">${t[1]}</button>`).join('');
     }
 
     function render() {
-        ensureFeeTypes();
+        ensureItems();
         const host = document.getElementById('finance-dashboard-view');
         if (!host) return;
-        const types = feeTypes(); const pays = payments();
+        const pays = payments();
+        const names = itemNameMap();
         const start = windowStart(S.range);
         const prevStart = start ? start - (Date.now() - start) : 0;
         const inClass = p => !S.classId || classOfPayment(p) === S.classId;
         const win = pays.filter(p => payTime(p) >= start && inClass(p));
         const prevWin = start ? pays.filter(p => payTime(p) >= prevStart && payTime(p) < start && inClass(p)) : [];
-        const sum = (arr, tid) => arr.reduce((s, p) => s + (tid ? (p.feeId === tid ? p.amount : 0) : p.amount), 0);
+        const sum = arr => arr.reduce((s, p) => s + p.amount, 0);
         const bks = buckets(S.period);
-        const series = bks.map(b => pays.filter(p => inClass(p) && b.test(payTime(p))).reduce((s, p) => s + p.amount, 0));
-        const typeSeries = tid => bks.map(b => pays.filter(p => p.feeId === tid && inClass(p) && b.test(payTime(p))).reduce((s, p) => s + p.amount, 0));
+        const series = bks.map(b => sum(pays.filter(p => inClass(p) && b.test(payTime(p)))));
+        const nameSeries = nm => bks.map(b => sum(pays.filter(p => (names[p.feeId] || 'Other') === nm && inClass(p) && b.test(payTime(p)))));
+        const nameExpected = nm => classes().filter(c => !S.classId || c.id === S.classId)
+            .reduce((s, c) => s + getItems(c.id).filter(it => it.name === nm).reduce((a, it) => a + it.amount, 0), 0);
+        const topNames = Object.keys([...classes().filter(c => !S.classId || c.id === S.classId)
+            .reduce((m, c) => { getItems(c.id).forEach(it => m.set(it.name, (m.get(it.name) || 0) + it.amount)); return m; }, new Map())])
+            .sort((a, b) => nameExpected(b) - nameExpected(a)).slice(0, 3);
 
         const all = filtered();
         const pages = Math.max(Math.ceil(all.length / S.pageSize), 1);
@@ -227,6 +226,13 @@ console.log("✅ finance.js loaded successfully!");
                 <div class="fin-stat-val">${money(val)}</div><div class="fin-stat-lbl">${label}</div></div>`;
         };
         const arrow = k => S.sortKey === k ? (S.sortDir === 1 ? ' ▲' : ' ▼') : '';
+        const classItems = S.classId ? getItems(S.classId) : null;
+
+        // preserve focus + caret across re-render (fixes search losing cursor)
+        const active = document.activeElement;
+        const restoreId = active && active.id && host.contains(active) ? active.id : null;
+        const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+        const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
 
         host.innerHTML = `
         <div class="fin-top">
@@ -234,11 +240,11 @@ console.log("✅ finance.js loaded successfully!");
                 <div class="fin-card-head">
                     <h3>Fees Collection</h3>
                     <div class="fin-head-selects">
-                        <select class="form-select fin-select" onchange="UI.finSet('classId', this.value)">
+                        <select id="fin-chart-class" class="form-select fin-select" onchange="UI.finSet('classId', this.value)">
                             <option value="">All Classes</option>
                             ${classes().map(c => `<option value="${c.id}" ${S.classId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
                         </select>
-                        <select class="form-select fin-select" onchange="UI.finSet('period', this.value)">
+                        <select id="fin-chart-period" class="form-select fin-select" onchange="UI.finSet('period', this.value)">
                             <option value="daily" ${S.period === 'daily' ? 'selected' : ''}>Daily</option>
                             <option value="weekly" ${S.period === 'weekly' ? 'selected' : ''}>Weekly</option>
                             <option value="monthly" ${S.period === 'monthly' ? 'selected' : ''}>Monthly</option>
@@ -249,7 +255,7 @@ console.log("✅ finance.js loaded successfully!");
             </div>
             <div class="fin-stats">
                 ${stat('Total Amount', sum(win), sum(prevWin), series, 'var(--fin-c1)')}
-                ${types.slice(0, 3).map((t, i) => stat('Total ' + t.name, sum(win, t.id), sum(prevWin, t.id), typeSeries(t.id), 'var(--fin-c' + (i + 2) + ')')).join('')}
+                ${topNames.map((nm, i) => stat('Total ' + nm, sum(win.filter(p => (names[p.feeId] || 'Other') === nm)), sum(prevWin.filter(p => (names[p.feeId] || 'Other') === nm)), nameSeries(nm), 'var(--fin-c' + (i + 2) + ')')).join('')}
             </div>
         </div>
 
@@ -257,18 +263,18 @@ console.log("✅ finance.js loaded successfully!");
             <div class="fin-list-head">
                 <h3>List of Fees Collection</h3>
                 <div class="fin-toolbar">
-                    <input class="form-input fin-search" placeholder="🔍 Search Name..." value="${esc(S.search)}" oninput="UI.finSet('search', this.value)">
-                    <select class="form-select fin-select" onchange="UI.finSet('classId', this.value)">
+                    <input id="fin-search-input" class="form-input fin-search" placeholder="🔍 Search Name..." value="${esc(S.search)}" oninput="UI.finSet('search', this.value)">
+                    <select id="fin-list-class" class="form-select fin-select" onchange="UI.finSet('classId', this.value)">
                         <option value="">All Classes</option>
                         ${classes().map(c => `<option value="${c.id}" ${S.classId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
                     </select>
-                    <select class="form-select fin-select" onchange="UI.finSet('range', this.value)">
+                    <select id="fin-list-range" class="form-select fin-select" onchange="UI.finSet('range', this.value)">
                         <option value="all" ${S.range === 'all' ? 'selected' : ''}>All Time</option>
                         <option value="today" ${S.range === 'today' ? 'selected' : ''}>Today</option>
                         <option value="7d" ${S.range === '7d' ? 'selected' : ''}>Last 7 Days</option>
                         <option value="30d" ${S.range === '30d' ? 'selected' : ''}>Last 30 Days</option>
                     </select>
-                    <select class="form-select fin-select" onchange="UI.finApplyView(this.value)">
+                    <select id="fin-list-views" class="form-select fin-select" onchange="UI.finApplyView(this.value)">
                         <option value="">Saved Views</option>
                         <option value="v_overdue">Overdue only</option>
                         <option value="v_paidmonth">Paid this month</option>
@@ -290,7 +296,7 @@ console.log("✅ finance.js loaded successfully!");
                         <th class="fin-check"><input type="checkbox" ${slice.length && slice.every(r => S.selected.has(r.id)) ? 'checked' : ''} onchange="UI.finToggleAll(this.checked)"></th>
                         <th class="fin-sortable" onclick="UI.finSort('name')">Student Name${arrow('name')}</th>
                         <th class="fin-sortable" onclick="UI.finSort('class')">Class${arrow('class')}</th>
-                        ${types.map(t => `<th>${esc(t.name)}</th>`).join('')}
+                        ${classItems ? classItems.map(it => `<th>${esc(it.name)}</th>`).join('') : `<th class="fin-sortable" onclick="UI.finSort('expected')">Expected${arrow('expected')}</th>`}
                         <th class="fin-sortable" onclick="UI.finSort('amount')">Paid${arrow('amount')}</th>
                         <th class="fin-sortable" onclick="UI.finSort('balance')">Balance${arrow('balance')}</th>
                         <th class="fin-sortable" onclick="UI.finSort('status')">Status${arrow('status')}</th>
@@ -304,15 +310,15 @@ console.log("✅ finance.js loaded successfully!");
                                 <span class="fin-avatar" style="background:${hue(r.id)}">${initials(r.name)}</span>
                                 <span class="fin-stu-txt"><strong>${esc(r.name)}</strong><small>${r.date || 'No payment yet'}</small></span></button></td>
                             <td>${esc(r.className)}</td>
-                            ${r.per.map(p => `<td>${money(p.expected)}</td>`).join('')}
+                            ${classItems ? r.per.map(p => `<td>${money(p.expected)}</td>`).join('') : `<td>${money(r.expected)}</td>`}
                             <td class="fin-amt">${money(r.paidWin)}</td>
                             <td class="fin-bal">${money(r.balance)}</td>
-                            <td><span class="fin-status fin-${r.status.toLowerCase()}">${r.status}</span></td>
+                            <td><span class="fin-status fin-${r.status.toLowerCase()}">${r.status === 'NoFees' ? 'No fees set' : r.status}</span></td>
                             <td class="fin-actions">
-                                <button class="fin-icon" title="Open breakdown" onclick="UI.finOpenDrawer('${r.id}')">👁️</button>
+                                <button class="fin-icon" title="Open breakdown & record payment" onclick="UI.finOpenDrawer('${r.id}')">👁️</button>
                                 ${canMoney() ? `<button class="fin-icon danger" title="Delete payments" onclick="UI.finDelete('${r.id}')">🗑️</button>` : ''}
                             </td>
-                        </tr>`).join('') : `<tr><td colspan="${6 + types.length}" class="fin-empty">No students match this view. Choose a class above, or add students in the Feeding Fee class portal — the same names appear here.</td></tr>`}
+                        </tr>`).join('') : `<tr><td colspan="${7 + (classItems ? classItems.length : 1)}" class="fin-empty">No students match this view. Choose a class above, or add students in the Feeding Fee class portal — the same names appear here.</td></tr>`}
                     </tbody>
                 </table>
             </div>
@@ -325,6 +331,14 @@ console.log("✅ finance.js loaded successfully!");
                 </div>
             </div>
         </div>`;
+
+        if (restoreId) {
+            const el = document.getElementById(restoreId);
+            if (el) {
+                el.focus();
+                if (el.setSelectionRange && selStart !== null) { try { el.setSelectionRange(selStart, selEnd); } catch (e) {} }
+            }
+        }
         paintDrawer(); paintUndo();
         if (UI.paintSyncBadges) UI.paintSyncBadges();
     }
@@ -335,84 +349,30 @@ console.log("✅ finance.js loaded successfully!");
         if (role() !== 'admin') { host.innerHTML = '<p class="fin-empty">Fee setup is restricted to the Admin.</p>'; return; }
         const cid = S.setupClass || (classes()[0] && classes()[0].id) || '';
         S.setupClass = cid;
+        if (S.editClass !== cid) { S.editClass = cid; S.editRows = getItems(cid).map(r => ({ ...r })); }
         host.innerHTML = `
         <div class="fin-card">
             <div class="fin-card-head"><h3>Per-Class Fee Setup</h3>
-                <div class="fin-head-selects">
-                    <select class="form-select fin-select" onchange="UI.finSetupClass(this.value)">
-                        ${classes().map(c => `<option value="${c.id}" ${cid === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-                    </select>
-                    <button class="btn fin-view-btn" onclick="UI.showAddFeeTypeModal()">+ Fee Type</button>
-                </div>
+                <select class="form-select fin-select" onchange="UI.finSetupClass(this.value)">
+                    ${classes().map(c => `<option value="${c.id}" ${cid === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                </select>
             </div>
-            <p class="text-muted" style="font-size:.85rem;margin:.25rem 0 1rem;">Each class bills its own amounts. Changes sync to every device instantly.</p>
-            <div class="fin-setup-grid">
-                ${feeTypes().map(t => `
-                    <div class="fin-setup-row">
-                        <label>${esc(t.name)}</label>
-                        <div class="settings-input-wrapper">
-                            <input type="number" step="0.10" min="0" class="settings-input fin-setup-input" data-type="${t.id}" value="${(feeAmountFor(cid, t.id) / 100).toFixed(2)}">
+            <p class="text-muted" style="font-size:.85rem;margin:.25rem 0 1rem;">Label each fee type for this class and set the amount to be paid. Changes sync to every device.</p>
+            <div class="fin-fee-list">
+                ${S.editRows.length ? S.editRows.map((r, i) => `
+                    <div class="fin-fee-row">
+                        <input class="form-input fin-fee-name" placeholder="Fee label e.g. Tuition" value="${esc(r.name)}" oninput="UI.finEditRow(${i},'name',this.value)">
+                        <div class="settings-input-wrapper fin-fee-amt-wrap">
+                            <input type="number" step="0.10" min="0" class="settings-input fin-fee-amt" placeholder="0.00" value="${(r.amount / 100).toFixed(2)}" oninput="UI.finEditRow(${i},'amount',this.value)">
                             <span class="currency-label">GHS</span>
                         </div>
-                    </div>`).join('')}
+                        <button class="fin-icon danger fin-fee-del" title="Remove fee" onclick="UI.finRemoveFeeRow(${i})">🗑️</button>
+                    </div>`).join('') : '<p class="fin-empty">No fee types yet for this class. Add one below.</p>'}
             </div>
             <div style="display:flex;gap:.6rem;flex-wrap:wrap;margin-top:1.2rem;">
+                <button class="btn fin-view-btn" onclick="UI.finAddFeeRow()">＋ Add fee type</button>
                 <button class="btn btn-primary" onclick="UI.finSaveClassFees()">💾 Save ${esc((classes().find(c => c.id === cid) || {}).name || '')} Fees</button>
-                <select class="form-select fin-select" id="fin-copy-from">
-                    <option value="">Copy amounts from…</option>
-                    ${classes().filter(c => c.id !== cid).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
-                </select>
-                <button class="btn fin-view-btn" onclick="UI.finCopyFees()">📋 Apply to this class</button>
             </div>
-        </div>`;
-    }
-
-    function renderPayment() {
-        const host = document.getElementById('finance-payment-view');
-        if (!host) return;
-        const cid = S.payClass || '';
-        host.innerHTML = `
-        <div class="fin-card">
-            <div class="fin-card-head"><h3>Record a Payment</h3></div>
-            <div class="form-group"><label>Select Class</label>
-                <select class="form-select" onchange="UI.finPayClass(this.value)">
-                    <option value="">-- Select a Class --</option>
-                    ${classes().map(c => `<option value="${c.id}" ${cid === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-                </select>
-            </div>
-            <div class="fin-pay-list">
-                ${cid ? (classes().find(c => c.id === cid).students || []).slice().sort((a, b) => a.name.localeCompare(b.name)).map(s => `
-                    <button class="fin-pay-item" onclick="UI.finOpenDrawer('${s.id}')">
-                        <span class="fin-avatar" style="background:${hue(s.id)}">${initials(s.name)}</span>
-                        <span>${esc(s.name)}</span><span class="fin-pay-hint">open breakdown →</span>
-                    </button>`).join('') || '<p class="fin-empty">No students in this class yet.</p>' : '<p class="fin-empty">Choose a class to list its students.</p>'}
-            </div>
-        </div>`;
-    }
-
-    function renderLedger() {
-        const host = document.getElementById('finance-ledger-view');
-        if (!host) return;
-        const cid = S.ledgerClass || '';
-        const list = rows().filter(r => !cid || r.classId === cid);
-        host.innerHTML = `
-        <div class="fin-card">
-            <div class="fin-card-head"><h3>Student Ledger</h3>
-                <select class="form-select fin-select" onchange="UI.finLedgerClass(this.value)">
-                    <option value="">All Classes</option>
-                    ${classes().map(c => `<option value="${c.id}" ${cid === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-                </select>
-            </div>
-            ${list.length ? list.map(r => `
-                <details class="report-accordion" style="margin-bottom:.7rem;">
-                    <summary class="report-summary" style="padding:.8rem 1rem;">
-                        <div style="display:flex;justify-content:space-between;width:100%;align-items:center;gap:.6rem;">
-                            <strong>${esc(r.name)} <span class="text-muted" style="font-weight:400;font-size:.8rem;">· ${esc(r.className)}</span></strong>
-                            <span class="fin-status fin-${r.status.toLowerCase()}">${r.status}</span>
-                        </div>
-                    </summary>
-                    <div class="report-body">${breakdownHTML(r)}${historyHTML(r.id)}</div>
-                </details>`).join('') : '<p class="fin-empty">No students to show.</p>'}
         </div>`;
     }
 
@@ -447,20 +407,19 @@ console.log("✅ finance.js loaded successfully!");
     }
 
     function breakdownHTML(r) {
-        return `<h4 class="fin-sub">Fee breakdown</h4>` + r.per.map(p => {
+        return `<h4 class="fin-sub">Fee breakdown</h4>` + (r.per.length ? r.per.map(p => {
             const pct = p.expected ? Math.min(100, Math.round(p.paid / p.expected * 100)) : 0;
             return `<div class="fin-break"><div class="fin-break-top"><span>${esc(p.name)}</span><strong>${money(p.paid)} / ${money(p.expected)}</strong></div>
                 <div class="fin-break-bar"><i style="width:${pct}%"></i></div>
                 <div class="fin-break-bal">Balance: <strong>${money(p.balance)}</strong></div></div>`;
-        }).join('') + `<div class="fin-break-total">Total balance: <strong>${money(r.balance)}</strong></div>`;
+        }).join('') : '<p class="fin-empty">No fee types set for this class yet.</p>') + `<div class="fin-break-total">Total balance: <strong>${money(r.balance)}</strong></div>`;
     }
     function historyHTML(id) {
-        const types = feeTypes();
+        const names = itemNameMap();
         const mine = payments().filter(p => p.studentId === id).sort((a, b) => payTime(b) - payTime(a));
-        return `<h4 class="fin-sub">Payment history</h4>` + (mine.length ? mine.map(p => {
-            const t = types.find(x => x.id === p.feeId);
-            return `<div class="fin-hist"><span>📅 ${p.date} ${p.time || ''}</span><strong>${esc(t ? t.name : 'Fee')}</strong><em>${esc(p.method || '')}</em><b>+${money(p.amount)}</b></div>`;
-        }).join('') : '<p class="fin-empty">No payments recorded yet.</p>');
+        return `<h4 class="fin-sub">Payment history</h4>` + (mine.length ? mine.map(p =>
+            `<div class="fin-hist"><span>📅 ${p.date} ${p.time || ''}</span><strong>${esc(names[p.feeId] || 'Fee')}</strong><em>${esc(p.method || '')}</em><b>+${money(p.amount)}</b></div>`
+        ).join('') : '<p class="fin-empty">No payments recorded yet.</p>');
     }
 
     function paintDrawer() {
@@ -473,12 +432,12 @@ console.log("✅ finance.js loaded successfully!");
         d.innerHTML = `
             <div class="fin-drawer-head">
                 <span class="fin-avatar big" style="background:${hue(r.id)}">${initials(r.name)}</span>
-                <div><h3>${esc(r.name)}</h3><p>${esc(r.className)} · <span class="fin-status fin-${r.status.toLowerCase()}">${r.status}</span></p></div>
+                <div><h3>${esc(r.name)}</h3><p>${esc(r.className)} · <span class="fin-status fin-${r.status.toLowerCase()}">${r.status === 'NoFees' ? 'No fees set' : r.status}</span></p></div>
                 <button class="fin-icon" onclick="UI.finCloseDrawer()">✕</button>
             </div>
             <div class="fin-drawer-body">
                 ${breakdownHTML(r)}
-                ${canMoney() ? `
+                ${canMoney() && r.balance > 0 ? `
                 <h4 class="fin-sub">Record a part-payment</h4>
                 <div class="form-group"><label>Amount paid now (GHS)</label>
                     <input type="number" id="fin-pay-amount" class="form-input" min="0" step="0.01" placeholder="0.00"></div>
@@ -486,12 +445,12 @@ console.log("✅ finance.js loaded successfully!");
                     <select id="fin-pay-method" class="form-select"><option>Cash</option><option>MoMo</option><option>Bank</option></select></div>
                 <div class="form-group"><label>Note (optional)</label>
                     <input type="text" id="fin-pay-note" class="form-input" placeholder="e.g. part payment by parent"></div>
-                <button class="btn btn-primary fin-drawer-cta" onclick="UI.finRecordPayment('${r.id}')">💾 Record & Issue Receipt</button>` : `<p class="fin-note">View-only: recording payments is reserved for the cashier and admin.</p>`}
+                <button class="btn btn-primary fin-drawer-cta" onclick="UI.finRecordPayment('${r.id}')">💾 Record & Issue Receipt</button>` :
+                (canMoney() ? '' : `<p class="fin-note">View-only: recording payments is reserved for the cashier and admin.</p>`)}
                 ${historyHTML(r.id)}
             </div>`;
         d.classList.add('open'); o.classList.add('show');
     }
-
     function paintUndo() {
         const u = document.getElementById('finance-undo');
         if (!u) return;
@@ -530,7 +489,6 @@ console.log("✅ finance.js loaded successfully!");
         </div>`;
         return { id, html, text };
     }
-
     function openReceipt(rec) {
         S.receipt = rec;
         let m = document.getElementById('fin-receipt-modal');
@@ -564,12 +522,16 @@ console.log("✅ finance.js loaded successfully!");
     }
 
     function showFinance() {
-        ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen', 'finance-screen'].forEach(id => {
+        UI.closeSidebar();
+        ['dashboard-screen', 'school-fees-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen', 'setup-screen', 'login-screen', 'forgot-password-screen'].forEach(id => {
             const el = document.getElementById(id); if (el) el.style.display = 'none';
         });
         const scr = ensureScreen();
         scr.style.display = 'block';
         UI.currentScreen = 'finance-screen';
+        const links = document.querySelectorAll('.sidebar-link');
+        links.forEach(l => l.classList.remove('active'));
+        if (links[0]) links[0].classList.add('active');
         renderTabs();
         UI.switchFinanceTab(S.tab);
         if (UI.paintSyncBadges) UI.paintSyncBadges();
@@ -578,22 +540,35 @@ console.log("✅ finance.js loaded successfully!");
     const origNavModule = UI.navigateToModule.bind(UI);
     UI.navigateToModule = function (m) {
         if (m === 'finance' || m === 'school-fees') { UI.openFinance(); return; }
+        const f = document.getElementById('finance-screen'); if (f) f.style.display = 'none';
         origNavModule(m);
     };
     const origOpenSettings = UI.openAdminSettings.bind(UI);
-    UI.openAdminSettings = function () { origOpenSettings(); restrictSettings(); };
+    UI.openAdminSettings = function () {
+        const f = document.getElementById('finance-screen'); if (f) f.style.display = 'none';
+        origOpenSettings(); restrictSettings();
+    };
     const origNavigateTo = UI.navigateTo.bind(UI);
-    UI.navigateTo = function (id, push) { origNavigateTo(id, push); if (id === 'admin-settings-screen') restrictSettings(); };
+    UI.navigateTo = function (id, push) {
+        if (id !== 'finance-screen') { const f = document.getElementById('finance-screen'); if (f) f.style.display = 'none'; }
+        origNavigateTo(id, push);
+        if (id === 'admin-settings-screen') restrictSettings();
+    };
     const origRemote = UI.onRemoteUpdate ? UI.onRemoteUpdate.bind(UI) : null;
     UI.onRemoteUpdate = function (key) {
         if (origRemote) origRemote(key);
-        if (UI.currentScreen === 'finance-screen') { render(); if (S.tab === 'setup') renderSetup(); if (S.tab === 'ledger') renderLedger(); if (S.tab === 'reports') renderReports(); }
+        if (UI.currentScreen === 'finance-screen') {
+            render();
+            if (S.tab === 'setup') renderSetup();
+            if (S.tab === 'reports') renderReports();
+        }
         if (UI.currentScreen === 'admin-settings-screen') restrictSettings();
     };
 
     Object.assign(UI, {
         renderFinanceDashboard: render,
         openFinance() {
+            UI.closeSidebar();
             if (role() === 'admin' || role() === 'cashier' || sessionStorage.getItem('fin_unlocked') === '1') { showFinance(); return; }
             let m = document.getElementById('finance-gate-modal');
             if (!m) {
@@ -642,19 +617,18 @@ console.log("✅ finance.js loaded successfully!");
             UI.toast('Finance PIN saved & synced', 'success');
         },
         switchFinanceTab(tab) {
+            if (tab === 'setup' && role() !== 'admin') tab = 'dashboard';
             S.tab = tab;
             renderTabs();
-            ['dashboard', 'setup', 'payment', 'ledger', 'reports'].forEach(t => {
+            ['dashboard', 'setup', 'reports'].forEach(t => {
                 const el = document.getElementById('finance-' + t + '-view');
                 if (el) el.style.display = t === tab ? 'block' : 'none';
             });
             if (tab === 'dashboard') render();
             if (tab === 'setup') renderSetup();
-            if (tab === 'payment') renderPayment();
-            if (tab === 'ledger') renderLedger();
             if (tab === 'reports') renderReports();
         },
-        switchSchoolFeesTab(tab) { UI.switchFinanceTab(tab === 'setup' && role() !== 'admin' ? 'dashboard' : tab); },
+        switchSchoolFeesTab(tab) { UI.switchFinanceTab(tab); },
         finSet(k, v) { S[k] = v; S.page = 1; render(); },
         finSort(k) { if (S.sortKey === k) S.sortDir *= -1; else { S.sortKey = k; S.sortDir = 1; } render(); },
         finPage(n) { S.page = Math.max(1, n); render(); },
@@ -663,25 +637,22 @@ console.log("✅ finance.js loaded successfully!");
         finClearSel() { S.selected.clear(); render(); },
         finOpenDrawer(id) { S.drawerId = id; paintDrawer(); },
         finCloseDrawer() { S.drawerId = null; paintDrawer(); },
-        finSetupClass(cid) { S.setupClass = cid; renderSetup(); },
-        finPayClass(cid) { S.payClass = cid; renderPayment(); },
-        finLedgerClass(cid) { S.ledgerClass = cid; renderLedger(); },
+        finSetupClass(cid) { S.setupClass = cid; S.editClass = ''; renderSetup(); },
         finRepClass(cid) { S.repClass = cid; renderReports(); },
+        finEditRow(i, field, val) {
+            if (!S.editRows[i]) return;
+            if (field === 'amount') { const n = parseFloat(val); S.editRows[i].amount = isNaN(n) || n < 0 ? 0 : Math.round(n * 100); }
+            else S.editRows[i][field] = val;
+        },
+        finAddFeeRow() { S.editRows.push({ id: 'cfi_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6), name: '', amount: 0 }); renderSetup(); },
+        finRemoveFeeRow(i) { S.editRows.splice(i, 1); renderSetup(); },
         finSaveClassFees() {
             const cid = S.setupClass; if (!cid) return;
-            document.querySelectorAll('.fin-setup-input').forEach(inp => {
-                const v = parseFloat(inp.value);
-                if (!isNaN(v) && v >= 0) setClassFee(cid, inp.dataset.type, Math.round(v * 100));
-            });
+            const rows = S.editRows.filter(r => r.name.trim() !== '');
+            if (S.editRows.some(r => r.name.trim() === '')) return alert('Give every fee type a label, or remove empty rows.');
+            setItems(cid, rows.map(r => ({ id: r.id, name: r.name.trim(), amount: r.amount })));
+            S.editClass = '';
             UI.toast('Class fees saved on every device', 'success');
-            renderSetup(); render();
-        },
-        finCopyFees() {
-            const from = (document.getElementById('fin-copy-from') || {}).value;
-            const cid = S.setupClass;
-            if (!from || !cid) return alert('Choose a class to copy from.');
-            feeTypes().forEach(t => setClassFee(cid, t.id, feeAmountFor(from, t.id)));
-            UI.toast('Amounts copied to this class', 'success');
             renderSetup(); render();
         },
         finRecordPayment(id) {
@@ -708,9 +679,8 @@ console.log("✅ finance.js loaded successfully!");
             if (!allocated.length) return alert('This student has no outstanding balance.');
             if (remaining > 0) alert('Note: GHS ' + (remaining / 100).toFixed(2) + ' exceeds the outstanding balance and was not recorded.');
             Store.set('student_fee_payments', pays);
-            const paidTotal = amount - remaining;
             const after = rows().find(x => x.id === id);
-            openReceipt(buildReceipt(after || r, allocated, paidTotal, method, note));
+            openReceipt(buildReceipt(after || r, allocated, amount - remaining, method, note));
             paintDrawer(); render();
             UI.toast('Part-payment recorded — receipt ready', 'success');
         },
@@ -753,9 +723,8 @@ console.log("✅ finance.js loaded successfully!");
         finUndo() { if (S.undo) { S.undo.apply(); S.undo = null; render(); paintDrawer(); UI.toast('Restored', 'success'); } },
         finExport() {
             const r = filtered().filter(x => !S.selected.size || S.selected.has(x.id));
-            const types = feeTypes();
-            const csv = ['Student,Class,' + types.map(t => t.name).join(',') + ',Paid,Balance,Status']
-                .concat(r.map(x => `"${x.name}","${x.className}",` + x.per.map(p => (p.expected / 100).toFixed(2)).join(',') + `,${(x.paidWin / 100).toFixed(2)},${(x.balance / 100).toFixed(2)},${x.status}`)).join('\n');
+            const csv = ['Student,Class,Expected,Paid,Balance,Status']
+                .concat(r.map(x => `"${x.name}","${x.className}",${(x.expected / 100).toFixed(2)},${(x.paidWin / 100).toFixed(2)},${(x.balance / 100).toFixed(2)},${x.status}`)).join('\n');
             const a = document.createElement('a');
             a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
             a.download = 'Finance_Collection.csv'; a.click(); URL.revokeObjectURL(a.href);
