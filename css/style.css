@@ -1147,3 +1147,5 @@ body {
 .exm-teacher-edit:hover{background:var(--color-bg,#f6f1e7);color:var(--color-primary,#0f172a);transform:scale(1.1)}
 .exm-teacher-tile{display:flex;align-items:center;justify-content:space-between;gap:.6rem;background:var(--color-bg,#f6f1e7);border:1px solid var(--color-border,#e5dcc9);border-radius:10px;padding:.5rem .7rem;font-weight:600;color:var(--color-text-main,#111827);font-size:.88rem}
 .exm-hint{display:block;margin-top:.3rem;font-size:.7rem;color:var(--color-text-muted,#6b7280);line-height:1.4}
+/* css/style.css — append */
+.att-back{margin-bottom:.9rem}

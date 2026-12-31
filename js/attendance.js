@@ -1,6 +1,7 @@
 // js/attendance.js — Attendance module: overview, charts, class cards, mark register,
-// history, reports, student term view. Reads classes/students/teachers from the shared
-// SchoolData source of truth (canonical 14 classes). Loads AFTER navigation.js, BEFORE app.js.
+// history, reports, student term view. Classes/teachers read LIVE from SchoolData on
+// every render (so teacher edits in Exams appear here instantly). Loads AFTER
+// navigation.js, BEFORE app.js.
 console.log("✅ attendance.js loaded successfully!");
 
 (function () {
@@ -40,41 +41,46 @@ console.log("✅ attendance.js loaded successfully!");
         return out;
     }
     function prevSchoolDay(s) { const d = parse(s); do { d.setDate(d.getDate() - 1); } while (!isSchoolDay(dstr(d))); return dstr(d); }
-    function nextDay(s) { const d = parse(s); d.setDate(d.getDate() + 1); return dstr(d); }
-    function prevDay(s) { const d = parse(s); d.setDate(d.getDate() - 1); return dstr(d); }
     function termOf(s) { const d = parse(s), m = d.getMonth(), y = d.getFullYear(); if (m >= 8) return { term: 1, year: `${y}/${y + 1}` }; if (m <= 3) return { term: 2, year: `${y - 1}/${y}` }; return { term: 3, year: `${y - 1}/${y}` }; }
     function years() { const y = new Date().getFullYear(); return [`${y - 1}/${y}`, `${y}/${y + 1}`, `${y + 1}/${y + 2}`]; }
 
-    // Canonical 14 classes / 4 levels — same names, teachers and live counts as every other section.
-    const CLASSES = (window.SchoolData ? SchoolData.list() : [
-        { id: 'class_creche',   name: 'Creche',    group: 'Pre-School',    teacher: 'Madam Abena Owusu' },
-        { id: 'class_nursery1', name: 'Nursery 1', group: 'Pre-School',    teacher: 'Madam Abena Owusu' },
-        { id: 'class_nursery2', name: 'Nursery 2', group: 'Pre-School',    teacher: 'Madam Esi Nyarko' },
-        { id: 'class_kg1',      name: 'KG 1',      group: 'Pre-School',    teacher: 'Madam Esi Nyarko' },
-        { id: 'class_kg2',      name: 'KG 2',      group: 'Pre-School',    teacher: 'Madam Adjoa Larbi' },
-        { id: 'class_basic1',   name: 'Basic 1',   group: 'Lower Primary', teacher: 'Madam Ama Serwaa' },
-        { id: 'class_basic2',   name: 'Basic 2',   group: 'Lower Primary', teacher: 'Madam Efua Ansah' },
-        { id: 'class_basic3',   name: 'Basic 3',   group: 'Lower Primary', teacher: 'Mr. Yaw Boateng' },
-        { id: 'class_basic4',   name: 'Basic 4',   group: 'Upper Primary', teacher: 'Mr. Kwame Mensah' },
-        { id: 'class_basic5',   name: 'Basic 5',   group: 'Upper Primary', teacher: 'Mr. Kojo Antwi' },
-        { id: 'class_basic6',   name: 'Basic 6',   group: 'Upper Primary', teacher: 'Madam Dede Nyarko' },
-        { id: 'class_jhs1',     name: 'JHS 1',     group: 'JHS',           teacher: 'Mr. Nii Armah Quartey' },
-        { id: 'class_jhs2',     name: 'JHS 2',     group: 'JHS',           teacher: 'Mr. Yaw Darko' },
-        { id: 'class_jhs3',     name: 'JHS 3',     group: 'JHS',           teacher: 'Mr. Kofi Adjei' }
-    ]).map(c => ({ id: c.id, name: c.name, level: c.group || c.level, teacher: c.teacher }));
+    // ---- LIVE shared data, cached per render for speed ----
+    const FALLBACK = [
+        { id: 'class_creche', name: 'Creche', group: 'Pre-School', teacher: 'Madam Abena Owusu' },
+        { id: 'class_nursery1', name: 'Nursery 1', group: 'Pre-School', teacher: 'Madam Abena Owusu' },
+        { id: 'class_nursery2', name: 'Nursery 2', group: 'Pre-School', teacher: 'Madam Esi Nyarko' },
+        { id: 'class_kg1', name: 'KG 1', group: 'Pre-School', teacher: 'Madam Esi Nyarko' },
+        { id: 'class_kg2', name: 'KG 2', group: 'Pre-School', teacher: 'Madam Adjoa Larbi' },
+        { id: 'class_basic1', name: 'Basic 1', group: 'Lower Primary', teacher: 'Madam Ama Serwaa' },
+        { id: 'class_basic2', name: 'Basic 2', group: 'Lower Primary', teacher: 'Madam Efua Ansah' },
+        { id: 'class_basic3', name: 'Basic 3', group: 'Lower Primary', teacher: 'Mr. Yaw Boateng' },
+        { id: 'class_basic4', name: 'Basic 4', group: 'Upper Primary', teacher: 'Mr. Kwame Mensah' },
+        { id: 'class_basic5', name: 'Basic 5', group: 'Upper Primary', teacher: 'Mr. Kojo Antwi' },
+        { id: 'class_basic6', name: 'Basic 6', group: 'Upper Primary', teacher: 'Madam Dede Nyarko' },
+        { id: 'class_jhs1', name: 'JHS 1', group: 'JHS', teacher: 'Mr. Nii Armah Quartey' },
+        { id: 'class_jhs2', name: 'JHS 2', group: 'JHS', teacher: 'Mr. Yaw Darko' },
+        { id: 'class_jhs3', name: 'JHS 3', group: 'JHS', teacher: 'Mr. Kofi Adjei' }
+    ];
     const LEVELS = ['Pre-School', 'Lower Primary', 'Upper Primary', 'JHS'];
-    const cls = id => CLASSES.find(c => c.id === id);
-    // js/attendance.js — REPLACE the existing `const SCHOOL = { ... };` line with:
+    let CLS_CACHE = null, REC_CACHE = null, DAYS_CACHE = null;
+    function classes() {
+        if (!CLS_CACHE) CLS_CACHE = (window.SchoolData ? SchoolData.list() : FALLBACK)
+            .map(c => ({ id: c.id, name: c.name, level: c.group || c.level, teacher: c.teacher }));
+        return CLS_CACHE;
+    }
+    const cls = id => classes().find(c => c.id === id);
+    function records() { if (!REC_CACHE) REC_CACHE = Store.get('att_records') || {}; return REC_CACHE; }
+    function days22() { if (!DAYS_CACHE) DAYS_CACHE = lastSchoolDays(22); return DAYS_CACHE; }
+    function invalidate() { CLS_CACHE = null; REC_CACHE = null; DAYS_CACHE = null; }
+
     const SCHOOL = window.SchoolInfoProxy ? SchoolInfoProxy() : { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
     const REASONS = ['Sick', 'Family issue', 'Travel', 'No excuse', 'Other'];
     let rngState = 20260101;
     const rnd = () => { rngState = (rngState * 1103515245 + 12345) & 0x7fffffff; return rngState; };
 
-    const records = () => Store.get('att_records') || {};
     const key = (d, c) => d + '|' + c;
     const getRec = (d, c) => records()[key(d, c)] || null;
 
-    // Single source of truth: students come live from the shared classes store.
     function rosterOf(cid) {
         const live = (Store.get('classes') || []).find(c => c.id === cid);
         return ((live && live.students) || []).map(s => ({
@@ -83,15 +89,13 @@ console.log("✅ attendance.js loaded successfully!");
         }));
     }
 
-    // Seed realistic history ONLY for classes that already have real students.
-    // No mock students are created; if the school is empty we wait until students exist.
     function seed() {
         if (Store.get('att_seeded')) return;
-        const withStudents = CLASSES.filter(c => rosterOf(c.id).length > 0);
+        const withStudents = classes().filter(c => rosterOf(c.id).length > 0);
         if (!withStudents.length) return;
         rngState = 20260101;
         const REC = {};
-        const days = lastSchoolDays(22);
+        const days = days22();
         withStudents.forEach((c, ci) => {
             const roster = rosterOf(c.id);
             days.forEach((d, di) => {
@@ -121,6 +125,7 @@ console.log("✅ attendance.js loaded successfully!");
         });
         Store.set('att_records', REC);
         Store.set('att_seeded', true);
+        REC_CACHE = null;
     }
 
     // ---------- stats ----------
@@ -134,7 +139,7 @@ console.log("✅ attendance.js loaded successfully!");
     }
     function rate(p, a, l) { const den = p + a + l; return den ? Math.round(p / den * 1000) / 10 : 0; }
     function filteredClasses() {
-        let list = CLASSES.filter(c => S.level === 'All' || c.level === S.level);
+        let list = classes().filter(c => S.level === 'All' || c.level === S.level);
         if (S.search) { const q = S.search.toLowerCase(); list = list.filter(c => c.name.toLowerCase().includes(q) || c.teacher.toLowerCase().includes(q)); }
         if (role() === 'teacher') { const u = officer().toLowerCase(); list = list.slice().sort((a, b) => (b.teacher.toLowerCase().includes(u) ? 1 : 0) - (a.teacher.toLowerCase().includes(u) ? 1 : 0)); }
         return list;
@@ -188,7 +193,6 @@ console.log("✅ attendance.js loaded successfully!");
         ['dashboard-screen', 'school-fees-screen', 'finance-screen', 'assessment-screen', 'exams-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen', 'setup-screen', 'login-screen', 'forgot-password-screen'].forEach(id => { const el = $(id); if (el) el.style.display = 'none'; });
     }
 
-    // ---------- tooltip ----------
     let tipBound = false;
     function bindTip() {
         if (tipBound) return; tipBound = true;
@@ -216,7 +220,8 @@ console.log("✅ attendance.js loaded successfully!");
     }
     function lineChart(days) {
         const W = 480, H = 200, pad = 34;
-        const vals = days.map(d => overviewStats(d, filteredClasses()).rate);
+        const list = filteredClasses();
+        const vals = days.map(d => overviewStats(d, list).rate);
         const max = 100, bw = (W - pad * 2) / Math.max(days.length - 1, 1);
         const pts = vals.map((v, i) => [pad + i * bw, H - 28 - (v / max) * (H - 60)]);
         const poly = pts.map(p => p.join(',')).join(' ');
@@ -235,24 +240,6 @@ console.log("✅ attendance.js loaded successfully!");
         }).join('');
         return `<div class="att-chart-card"><h3>Attendance % by Class (Today)</h3><div class="att-hbars">${rows}</div><p class="att-note">Classes below 85% are highlighted amber / red.</p></div>`;
     }
-    function heatmap(d) {
-        const base = parse(d); const y = base.getFullYear(), m = base.getMonth();
-        const first = new Date(y, m, 1); const startDow = (first.getDay() + 6) % 7;
-        const dim = new Date(y, m + 1, 0).getDate();
-        let cells = '';
-        for (let i = 0; i < startDow; i++) cells += '<span class="att-hm-cell empty"></span>';
-        for (let day = 1; day <= dim; day++) {
-            const s = `${y}-${pad(m + 1)}-${pad(day)}`;
-            if (!isSchoolDay(s)) { cells += `<span class="att-hm-cell off" data-tip="${fmtShort(s)} · ${isFuture(s) ? 'Upcoming' : isHoliday(s) ? 'Holiday' : 'Weekend'}">${day}</span>`; continue; }
-            const st = overviewStats(s, CLASSES); const r = st.rate;
-            const op = st.markedClasses ? (0.18 + r / 100 * 0.82).toFixed(2) : 0.06;
-            const sel = s === d ? ' sel' : '';
-            cells += `<button class="att-hm-cell${sel}" style="background:var(--color-primary,#0f172a);opacity:${op}" data-tip="${fmtShort(s)} · ${st.markedClasses ? r + '%' : 'Not marked'}" onclick="UI.attSetDate('${s}')">${day}</button>`;
-        }
-        const dow = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => `<span class="att-hm-dow">${x}</span>`).join('');
-        return `<div class="att-chart-card"><h3>${base.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })} — Heatmap</h3>
-            <div class="att-hm">${dow}${cells}</div><p class="att-note">Darker = higher attendance. Tap a day to view it.</p></div>`;
-    }
 
     // ---------- overview ----------
     function statCard(icon, label, value, delta, tone) {
@@ -262,54 +249,60 @@ console.log("✅ attendance.js loaded successfully!");
         return `<div class="att-stat"><div class="att-stat-top"><span class="att-stat-ic" style="color:${tone}">${icon}</span><span class="att-delta ${dir}">${dtxt}</span></div>
             <div class="att-stat-val">${value}</div><div class="att-stat-lbl">${label}</div></div>`;
     }
-    function renderOverview() {
-        const list = filteredClasses();
-        const school = isSchoolDay(S.date);
-        const st = overviewStats(S.date, list);
-        const prev = overviewStats(prevSchoolDay(S.date), list);
-        const days = lastSchoolDays(7);
-        const controls = `
+    function controlsHTML() {
+        return `
         <div class="att-controls">
             <div class="att-field"><label>Date</label><input type="date" class="form-input" value="${S.date}" max="${todayStr()}" onchange="UI.attSetDate(this.value)"></div>
             <div class="att-field"><label>Academic Year</label><select class="form-select" onchange="UI.attSet('year',this.value)">${years().map(y => `<option ${S.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
             <div class="att-field"><label>Term</label><select class="form-select" onchange="UI.attSet('term',parseInt(this.value,10))">${[1, 2, 3].map(t => `<option value="${t}" ${S.term === t ? 'selected' : ''}>Term ${t}</option>`).join('')}</select></div>
             <div class="att-field"><label>Level</label><select class="form-select" onchange="UI.attSet('level',this.value)">${['All', ...LEVELS].map(l => `<option ${S.level === l ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
             <div class="att-field att-grow"><label>Search class</label><input id="att-search" class="form-input" placeholder="🔍 Class or teacher…" value="${esc(S.search)}" oninput="UI.attSet('search',this.value)"></div>
-            <div class="att-daynav">
-                <button class="btn att-ghost att-sm" onclick="UI.attSetDate('${prevDay(S.date)}')">‹ Prev</button>
-                <button class="btn att-ghost att-sm" onclick="UI.attSetDate('${todayStr()}')">Today</button>
-                <button class="btn att-ghost att-sm" ${isFuture(nextDay(S.date)) ? 'disabled' : ''} onclick="UI.attSetDate('${nextDay(S.date)}')">Next ›</button>
-            </div>
+        </div>
+        <div class="att-tabs">${[['today', 'Today'], ['history', 'History'], ['reports', 'Reports']].map(t => `<button class="att-tab ${S.tab === t[0] ? 'active' : ''}" data-tab="${t[0]}" onclick="UI.attTab('${t[0]}')">${t[1]}</button>`).join('')}</div>
+        <div id="att-body"></div>`;
+    }
+    function overviewBodyHTML() {
+        const list = filteredClasses();
+        const school = isSchoolDay(S.date);
+        const st = overviewStats(S.date, list);
+        const prev = overviewStats(prevSchoolDay(S.date), list);
+        const stats = `<div class="att-stats-row">
+            ${statCard('👥', 'Total Students', st.total, st.total - prev.total, 'var(--color-primary,#0f172a)')}
+            ${statCard('✅', 'Present Today', st.present, st.present - prev.present, 'var(--color-success,#059669)')}
+            ${statCard('❌', 'Absent Today', st.absent, st.absent - prev.absent, 'var(--color-danger,#dc2626)')}
+            ${statCard('⏰', 'Late Today', st.late, st.late - prev.late, 'var(--color-warning,#d97706)')}
+            ${statCard('📊', 'Attendance Rate', st.rate + '%', Math.round((st.rate - prev.rate) * 10) / 10, 'var(--color-info,#2563eb)')}
         </div>`;
-        const tabs = `<div class="att-tabs">${[['today', 'Today'], ['history', 'History'], ['reports', 'Reports']].map(t => `<button class="att-tab ${S.tab === t[0] ? 'active' : ''}" onclick="UI.attTab('${t[0]}')">${t[1]}</button>`).join('')}</div>`;
-
-        let body = '';
-        if (S.tab === 'today') {
-            const stats = `<div class="att-stats-row">
-                ${statCard('👥', 'Total Students', st.total, st.total - prev.total, 'var(--color-primary,#0f172a)')}
-                ${statCard('✅', 'Present Today', st.present, st.present - prev.present, 'var(--color-success,#059669)')}
-                ${statCard('❌', 'Absent Today', st.absent, st.absent - prev.absent, 'var(--color-danger,#dc2626)')}
-                ${statCard('⏰', 'Late Today', st.late, st.late - prev.late, 'var(--color-warning,#d97706)')}
-                ${statCard('📊', 'Attendance Rate', st.rate + '%', Math.round((st.rate - prev.rate) * 10) / 10, 'var(--color-info,#2563eb)')}
-            </div>`;
-            const charts = `<div class="att-charts">${donut(st)}${lineChart(days)}${hbar(S.date)}${heatmap(S.date)}</div>`;
-            let grid;
-            if (!school) {
-                const why = isFuture(S.date) ? 'This date is in the future.' : isHoliday(S.date) ? 'This date is a public holiday.' : 'This date falls on a weekend.';
-                grid = `<div class="att-noschool"><div class="att-noschool-ic">🗓️</div><h3>No school day</h3><p>${why} Attendance cannot be marked for ${fmt(S.date)}.</p><button class="btn btn-primary" onclick="UI.attSetDate('${lastSchoolDays(1)[0]}')">Go to last school day</button></div>`;
-            } else {
-                grid = LEVELS.map(lv => {
-                    const group = list.filter(c => c.level === lv);
-                    if (!group.length) return '';
-                    return `<div class="att-group"><h2 class="att-group-title">${lv}</h2><div class="att-grid">${group.map(c => classCard(c, S.date)).join('')}</div></div>`;
-                }).join('') || `<div class="att-empty">No classes match your filters.</div>`;
-            }
-            body = stats + charts + grid;
-        } else if (S.tab === 'history') body = renderHistory();
-        else body = renderReports();
-
-        $('att-body').innerHTML = controls + tabs + body;
-        if (document.activeElement && document.activeElement.id === 'att-search') { const i = $('att-search'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+        const charts = `<div class="att-charts">${donut(st)}${lineChart(lastSchoolDays(7))}${hbar(S.date)}</div>`;
+        let grid;
+        if (!school) {
+            const why = isFuture(S.date) ? 'This date is in the future.' : isHoliday(S.date) ? 'This date is a public holiday.' : 'This date falls on a weekend.';
+            grid = `<div class="att-noschool"><div class="att-noschool-ic">🗓️</div><h3>No school day</h3><p>${why} Attendance cannot be marked for ${fmt(S.date)}.</p><button class="btn btn-primary" onclick="UI.attSetDate('${lastSchoolDays(1)[0]}')">Go to last school day</button></div>`;
+        } else {
+            grid = LEVELS.map(lv => {
+                const group = list.filter(c => c.level === lv);
+                if (!group.length) return '';
+                return `<div class="att-group"><h2 class="att-group-title">${lv}</h2><div class="att-grid">${group.map(c => classCard(c, S.date)).join('')}</div></div>`;
+            }).join('') || `<div class="att-empty">No classes match your filters.</div>`;
+        }
+        return stats + charts + grid;
+    }
+    function renderBody() {
+        const body = $('att-body');
+        if (!body) return;
+        if (S.tab === 'history') body.innerHTML = renderHistory();
+        else if (S.tab === 'reports') body.innerHTML = renderReports();
+        else body.innerHTML = overviewBodyHTML();
+    }
+    function render() {
+        invalidate();
+        const scr = $('attendance-screen');
+        if (S.view === 'mark') { renderMark(); return; }
+        if (S.view === 'student') { renderStudent(); return; }
+        scr.innerHTML = `<div class="dashboard-header"><div style="display:flex;align-items:center;gap:1rem;"><button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button><div><h1 style="font-size:1.8rem;color:var(--color-primary);margin-bottom:.25rem;">🗓️ Attendance</h1><p class="text-muted">Daily student attendance by class</p><span class="sync-badge is-off"><span class="sync-dot"></span> Offline — saved on this device</span></div></div></div>` + controlsHTML();
+        renderBody();
+        if (UI.paintSyncBadges) UI.paintSyncBadges();
+        bindTip();
     }
     function ring(pct, color) {
         const r = 20, C = 2 * Math.PI * r, len = pct / 100 * C;
@@ -331,16 +324,17 @@ console.log("✅ attendance.js loaded successfully!");
     // ---------- mark page ----------
     function draftCounts() { const t = { present: 0, absent: 0, late: 0, excused: 0 }; Object.values(S.draft).forEach(e => t[e.status]++); t.rate = rate(t.present, t.absent, t.late); return t; }
     function renderMark() {
+        invalidate();
         const c = cls(S.markClass); const roster = rosterOf(S.markClass).slice().sort((a, b) => a.name.localeCompare(b.name));
         const rec = getRec(S.date, S.markClass);
         const t = draftCounts();
-        const pills = `<div class="att-pills" id="att-pills">${pillHtml(t)}</div>`;
         const edited = rec && rec.editedBy ? `<p class="att-edited">Last edited by ${esc(rec.editedBy)} at ${rec.editedAt}${rec.editReason ? ' · ' + esc(rec.editReason) : ''}</p>` : rec ? `<p class="att-edited">Marked by ${esc(rec.markedBy)} at ${rec.markedAt}</p>` : '';
-        $('att-body').innerHTML = `
-        <nav class="att-crumb"><a href="#" onclick="UI.attBack();return false;">Attendance</a> <span>›</span> <a href="#" onclick="UI.attBack();return false;">${esc(c.name)}</a> <span>›</span> <strong>${fmt(S.date)}</strong></nav>
+        $('attendance-screen').innerHTML = `
+        <div class="dashboard-header"><div style="display:flex;align-items:center;gap:1rem;"><button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button><div><h1 style="font-size:1.8rem;color:var(--color-primary);margin-bottom:.25rem;">🗓️ Attendance</h1><p class="text-muted">Daily student attendance by class</p><span class="sync-badge is-off"><span class="sync-dot"></span> Offline — saved on this device</span></div></div></div>
+        <button class="btn btn-primary att-back" onclick="UI.attBack()">← Back</button>
         <div class="att-mark-head">
             <div><h2>${esc(c.name)}</h2><p class="text-muted">${esc(c.teacher)} · ${fmt(S.date)}</p>${edited}</div>
-            ${pills}
+            <div class="att-pills" id="att-pills">${pillHtml(t)}</div>
             <button class="btn btn-primary att-save-top" onclick="UI.attSave()">💾 Save Attendance</button>
         </div>
         <div class="att-mark-tools">
@@ -352,7 +346,8 @@ console.log("✅ attendance.js loaded successfully!");
         <div class="att-students" id="att-students">${roster.length ? roster.map(s => studentRow(s)).join('') : '<div class="att-empty">No students in this class yet. Add students in the Feeding Fee class portal — they appear here automatically.</div>'}</div>
         <div class="att-savebar" id="att-savebar"><span id="att-savebar-sum">${savebarText(t)}</span><button class="btn btn-primary" onclick="UI.attSave()">💾 Save Attendance</button></div>`;
         applyMarkFilter();
-        if (document.activeElement && document.activeElement.id === 'att-msearch') { const i = $('att-msearch'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
+        if (UI.paintSyncBadges) UI.paintSyncBadges();
+        bindTip();
     }
     function pillHtml(t) { return `<span class="att-pill-sum p">Present ${t.present}</span><span class="att-pill-sum a">Absent ${t.absent}</span><span class="att-pill-sum l">Late ${t.late}</span><span class="att-pill-sum e">Excused ${t.excused}</span><span class="att-pill-sum r">Rate ${t.rate}%</span>`; }
     function savebarText(t) { return `Present ${t.present} · Absent ${t.absent} · Late ${t.late} · Excused ${t.excused} · ${t.rate}%`; }
@@ -385,12 +380,12 @@ console.log("✅ attendance.js loaded successfully!");
 
     // ---------- history ----------
     function renderHistory() {
-        const cid = S.histClass || CLASSES[0].id;
+        const cid = S.histClass || classes()[0].id;
         const from = S.histFrom || lastSchoolDays(14)[0];
         const to = S.histTo || todayStr();
         const days = []; const d = parse(from);
         while (dstr(d) <= to) { const s = dstr(d); if (isSchoolDay(s)) days.push(s); d.setDate(d.getDate() + 1); }
-        const classSel = `<select class="form-select" onchange="UI.attHist('histClass',this.value)">${CLASSES.map(c => `<option value="${c.id}" ${cid === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
+        const classSel = `<select class="form-select" onchange="UI.attHist('histClass',this.value)">${classes().map(c => `<option value="${c.id}" ${cid === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
         let view;
         if (S.histMode === 'calendar') {
             view = heatmapFor(cid, to);
@@ -425,7 +420,7 @@ console.log("✅ attendance.js loaded successfully!");
 
     // ---------- reports ----------
     function renderReports() {
-        const list = CLASSES;
+        const list = classes();
         const summary = list.map(c => { const s = countsFor(S.date, c.id); return `<tr><td>${esc(c.name)}</td><td>${s.total}</td><td style="color:var(--color-success,#059669)">${s.present}</td><td style="color:var(--color-danger,#dc2626)">${s.absent}</td><td style="color:var(--color-warning,#d97706)">${s.late}</td><td>${s.excused}</td><td><b>${s.marked ? s.rate + '%' : '—'}</b></td></tr>`; }).join('');
         const absent = [];
         list.forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id]; if (e && e.status === 'absent') absent.push({ c, s, e }); }); });
@@ -434,10 +429,10 @@ console.log("✅ attendance.js loaded successfully!");
         list.forEach(c => rosterOf(c.id).forEach(s => { const t = studentTermStats(c.id, s.id); if (t.total && (t.rate < 80 || consecAbsent(t) >= 3)) chronic.push({ c, s, t }); }));
         chronic.sort((a, b) => a.t.rate - b.t.rate);
         const chronicRows = chronic.length ? chronic.map(({ c, s, t }) => `<div class="att-chronic"><button class="att-stu-name" onclick="UI.attOpenStudent('${c.id}','${s.id}')">${esc(s.name)}</button><span class="att-stu-meta">${esc(c.name)} · ${t.rate}% · ${t.absent} absences${consecAbsent(t) >= 3 ? ' · ' + consecAbsent(t) + ' in a row' : ''}</span></div>`).join('') : '<p class="att-empty">No chronic absentees. 🎉</p>';
-        const rc = S.repClass || (CLASSES.find(c => c.id === 'class_basic4') || CLASSES[0]).id;
+        const rc = S.repClass || (classes().find(c => c.id === 'class_basic4') || classes()[0]).id;
         return `
         <div class="att-report-actions">
-            <select class="form-select" onchange="UI.attSet('repClass',this.value)">${CLASSES.map(c => `<option value="${c.id}" ${rc === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+            <select class="form-select" onchange="UI.attSet('repClass',this.value)">${classes().map(c => `<option value="${c.id}" ${rc === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
             <button class="btn btn-primary att-sm" onclick="UI.attPrintRegister('${rc}')">🖨️ Print Daily Register</button>
             <button class="btn att-ghost att-sm" onclick="UI.attExportCSV()">⬇️ Download Excel</button>
             <button class="btn att-ghost att-sm" onclick="UI.attExportPDF('${rc}')">⬇️ Download PDF</button>
@@ -449,12 +444,13 @@ console.log("✅ attendance.js loaded successfully!");
             <div class="att-card-plain"><h3>Chronic Absentees (&lt;80% or 3+ in a row)</h3>${chronicRows}</div>
         </div>`;
     }
-    function consecAbsent(t) { let max = 0, cur = 0; lastSchoolDays(22).forEach(d => { if (t.byDate[d] === 'absent') { cur++; max = Math.max(max, cur); } else if (t.byDate[d]) cur = 0; }); return max; }
+    function consecAbsent(t) { let max = 0, cur = 0; days22().forEach(d => { if (t.byDate[d] === 'absent') { cur++; max = Math.max(max, cur); } else if (t.byDate[d]) cur = 0; }); return max; }
 
     // ---------- student view ----------
     function renderStudent() {
+        invalidate();
         const c = cls(S.studentClass); const s = rosterOf(S.studentClass).find(x => x.id === S.studentId);
-        if (!s) { S.view = 'overview'; renderOverview(); return; }
+        if (!s) { S.view = 'overview'; render(); return; }
         const t = studentTermStats(S.studentClass, S.studentId);
         const base = parse(S.date), y = base.getFullYear(), m = base.getMonth();
         const startDow = (new Date(y, m, 1).getDay() + 6) % 7, dim = new Date(y, m + 1, 0).getDate();
@@ -467,8 +463,9 @@ console.log("✅ attendance.js loaded successfully!");
             cells += st ? `<span class="att-hm-cell" style="background:${col[st]};color:#fff" data-tip="${fmtShort(ds)} · ${st}">${day}</span>` : `<span class="att-hm-cell" style="opacity:.15;background:var(--color-primary,#0f172a)">${day}</span>`;
         }
         const absentList = t.absentDates.length ? t.absentDates.map(d => `<li>${fmt(d)}</li>`).join('') : '<li class="att-empty">No absences this term. 🎉</li>';
-        $('att-body').innerHTML = `
-        <nav class="att-crumb"><a href="#" onclick="UI.attBack();return false;">Attendance</a> <span>›</span> <strong>${esc(s.name)}</strong></nav>
+        $('attendance-screen').innerHTML = `
+        <div class="dashboard-header"><div style="display:flex;align-items:center;gap:1rem;"><button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button><div><h1 style="font-size:1.8rem;color:var(--color-primary);margin-bottom:.25rem;">🗓️ Attendance</h1><p class="text-muted">Daily student attendance by class</p><span class="sync-badge is-off"><span class="sync-dot"></span> Offline — saved on this device</span></div></div></div>
+        <button class="btn btn-primary att-back" onclick="UI.attBackToMark()">← Back</button>
         <div class="att-card-plain"><div class="att-student-head"><span class="att-avatar big" style="background:${avatarColor(s.id)}">${s.name.split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase()}</span>
             <div><h2>${esc(s.name)}</h2><p class="text-muted">${esc(s.sid)} · ${esc(c.name)} · Term ${S.term}, ${S.year}</p></div></div>
             <div class="att-stats-row att-mini-stats">
@@ -482,6 +479,8 @@ console.log("✅ attendance.js loaded successfully!");
             <div class="att-hm">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => `<span class="att-hm-dow">${x}</span>`).join('')}${cells}</div>
             <h3>Absent Dates (${t.absentDates.length})</h3><ul class="att-absent-dates">${absentList}</ul>
         </div>`;
+        if (UI.paintSyncBadges) UI.paintSyncBadges();
+        bindTip();
     }
 
     // ---------- print / export / share ----------
@@ -503,69 +502,43 @@ console.log("✅ attendance.js loaded successfully!");
     }
     function printHTML(html) { const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'; document.body.appendChild(f); const d = f.contentWindow.document; d.open(); d.write('<html><head><title>Attendance Register</title><style>@page{size:A4;margin:14mm}body{margin:0}</style></head><body>' + html + '</body></html>'); d.close(); setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) {} setTimeout(() => f.remove(), 1500); }, 400); }
 
-    // ---------- navigation / back / scroll ----------
+    // ---------- navigation (internal, no history pushes) ----------
     function saveScroll() { S.scroll[S.view] = window.scrollY; }
-    function show(view, push) {
-        saveScroll();
-        S.view = view;
-        render();
-        const y = S.scroll[view] || 0;
-        requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
-        if (push) { try { history.pushState({ att: view }, '', '#attendance-' + view); } catch (e) {} }
-    }
-    function render() {
-        const scr = $('attendance-screen');
-        scr.innerHTML = `<div class="dashboard-header"><div style="display:flex;align-items:center;gap:1rem;"><button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button><div><h1 style="font-size:1.8rem;color:var(--color-primary);margin-bottom:.25rem;">🗓️ Attendance</h1><p class="text-muted">Daily student attendance by class</p><span class="sync-badge is-off"><span class="sync-dot"></span> Offline — saved on this device</span></div></div></div><div id="att-body"></div>`;
-        if (S.view === 'mark') renderMark();
-        else if (S.view === 'student') renderStudent();
-        else renderOverview();
-        if (UI.paintSyncBadges) UI.paintSyncBadges();
-        bindTip();
-    }
     function openAttendance() {
         UI.closeSidebar();
-        ensureChrome(); ensureSidebar(); seed();
+        ensureChrome(); ensureSidebar();
         if (!S.date) { const t = termOf(todayStr()); S.year = t.year; S.term = t.term; S.date = isSchoolDay(todayStr()) ? todayStr() : lastSchoolDays(1)[0]; }
         hideOthers();
-        $('attendance-screen').style.display = 'block';
+        const scr = $('attendance-screen');
+        scr.style.display = 'block';
         UI.currentScreen = 'attendance-screen';
         S.view = 'overview';
-        render(); syncActive();
-        try { history.pushState({ att: 'overview' }, '', '#attendance-overview'); } catch (e) {}
+        scr.innerHTML = `<div class="dashboard-header"><div style="display:flex;align-items:center;gap:1rem;"><button class="hamburger-btn" onclick="UI.openSidebar()" title="Open Menu">☰</button><div><h1 style="font-size:1.8rem;color:var(--color-primary);margin-bottom:.25rem;">🗓️ Attendance</h1><p class="text-muted">Daily student attendance by class</p></div></div></div><div class="att-empty">Loading attendance…</div>`;
+        syncActive();
         window.scrollTo(0, 0);
+        setTimeout(() => { seed(); render(); }, 30);
     }
 
     const origModule = UI.navigateToModule ? UI.navigateToModule.bind(UI) : null;
     if (origModule) UI.navigateToModule = function (m) { const a = $('attendance-screen'); if (a) a.style.display = 'none'; origModule(m); syncActive(); };
     ['openFinance', 'openExams', 'openAdminSettings'].forEach(n => { if (typeof UI[n] === 'function') { const o = UI[n].bind(UI); UI[n] = function (...a) { const el = $('attendance-screen'); if (el) el.style.display = 'none'; const r = o(...a); syncActive(); return r; }; } });
-    window.addEventListener('popstate', e => {
-        const st = e.state || {};
-        if (st.att) {
-            const a = $('attendance-screen'); if (a) a.style.display = 'block';
-            UI.currentScreen = 'attendance-screen';
-            S.view = st.att === 'mark' ? 'mark' : st.att === 'student' ? 'student' : 'overview';
-            render(); syncActive();
-            const y = S.scroll[S.view] || 0;
-            requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
-        } else {
-            const a = $('attendance-screen'); if (a && UI.currentScreen === 'attendance-screen') { a.style.display = 'none'; }
-        }
-    });
 
     // ---------- public API ----------
     Object.assign(UI, {
         openAttendance,
-        attSet(k, v) { S[k] = v; if (k === 'search') { renderOverview(); const i = $('att-search'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } } else renderOverview(); },
-        attSetDate(d) { if (isFuture(d)) return; S.date = d; const t = termOf(d); S.year = t.year; S.term = t.term; if (S.view !== 'overview') { S.view = 'overview'; } renderOverview(); window.scrollTo(0, 0); },
-        attTab(t) { S.tab = t; renderOverview(); },
+        attSet(k, v) { S[k] = v; renderBody(); },
+        attSetDate(d) { if (isFuture(d)) return; S.date = d; const t = termOf(d); S.year = t.year; S.term = t.term; if (S.view !== 'overview') S.view = 'overview'; render(); window.scrollTo(0, 0); },
+        attTab(t) { S.tab = t; document.querySelectorAll('.att-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === t)); renderBody(); },
         attOpenMark(cid) {
             if (!isSchoolDay(S.date)) { UI.toast('No school day — cannot mark attendance', 'info'); return; }
+            saveScroll();
             S.markClass = cid; const rec = getRec(S.date, cid); S.draft = {};
             rosterOf(cid).forEach(s => { S.draft[s.id] = rec && rec.entries[s.id] ? { ...rec.entries[s.id] } : { status: 'present', reason: '', note: '', arrival: '' }; });
-            S.markSearch = ''; S.markFilter = 'all'; S.scroll.mark = 0;
-            show('mark', true);
+            S.markSearch = ''; S.markFilter = 'all';
+            S.view = 'mark'; render(); window.scrollTo(0, 0);
         },
-        attBack() { if (history.state && history.state.att && history.state.att !== 'overview') history.back(); else { S.view = 'overview'; render(); const y = S.scroll.overview || 0; requestAnimationFrame(() => window.scrollTo(0, y)); } },
+        attBack() { S.view = 'overview'; render(); const y = S.scroll.overview || 0; requestAnimationFrame(() => window.scrollTo(0, y)); },
+        attBackToMark() { S.view = 'mark'; render(); window.scrollTo(0, 0); },
         attMarkSearch(v) { S.markSearch = v; applyMarkFilter(); },
         attMarkFilter(f) { S.markFilter = f; document.querySelectorAll('.att-pills-filter .att-pill').forEach(b => b.classList.toggle('active', b.textContent.toLowerCase() === f)); applyMarkFilter(); },
         attSet(sid, status) { const e = S.draft[sid]; if (!e) return; e.status = status; if (status === 'present') { e.reason = ''; e.note = ''; e.arrival = ''; } if (status === 'late' && !e.arrival) e.arrival = '08:15'; updateRow(sid); updateSummary(); },
@@ -581,19 +554,20 @@ console.log("✅ attendance.js loaded successfully!");
                 const rec = { date: S.date, classId: cid, className: c.name, teacher: c.teacher, entries, markedBy: existing ? existing.markedBy : officer(), markedAt: existing ? existing.markedAt : nowTime() };
                 if (existing) { rec.editedBy = officer(); rec.editedAt = nowTime(); rec.editReason = reason || 'Updated'; }
                 recs[k] = rec; Store.set('att_records', recs);
+                REC_CACHE = null;
                 renderMark();
                 UI.toast(`${c.name} attendance saved`, 'success');
             };
             if (existing) { const reason = prompt('Reason for editing this register (optional):', 'Correction'); if (reason === null) return; commit(reason); }
             else commit('');
         },
-        attHist(k, v) { S[k] = v; renderOverview(); },
+        attHist(k, v) { S[k] = v; renderBody(); },
         attHistOpen(cid, d) { S.date = d; const t = termOf(d); S.year = t.year; S.term = t.term; S.tab = 'today'; S.histClass = cid; UI.attOpenMark(cid); },
-        attOpenStudent(cid, sid) { S.studentClass = cid; S.studentId = sid; S.scroll.student = 0; show('student', true); },
+        attOpenStudent(cid, sid) { saveScroll(); S.studentClass = cid; S.studentId = sid; S.view = 'student'; render(); window.scrollTo(0, 0); },
         attPrintRegister(cid) { printHTML(registerHTML(cid, S.date)); UI.toast('Preparing register…', 'info'); },
         attExportCSV() {
             const rows = [['Class', 'Student', 'ID', 'Status', 'Reason', 'Date']];
-            CLASSES.forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id] || { status: 'present' }; rows.push([c.name, s.name, s.sid, e.status, e.reason || e.arrival || '', S.date]); }); });
+            classes().forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id] || { status: 'present' }; rows.push([c.name, s.name, s.sid, e.status, e.reason || e.arrival || '', S.date]); }); });
             const csv = rows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\n');
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `Attendance_${S.date}.csv`; a.click(); URL.revokeObjectURL(a.href);
             UI.toast('Excel/CSV downloaded', 'success');
@@ -604,12 +578,12 @@ console.log("✅ attendance.js loaded successfully!");
             else printHTML(html);
         },
         attShareAbsent() {
-            const lines = []; CLASSES.forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id]; if (e && e.status === 'absent') lines.push(`• ${s.name} (${c.name}) — ${e.reason || 'No excuse'}`); }); });
+            const lines = []; classes().forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id]; if (e && e.status === 'absent') lines.push(`• ${s.name} (${c.name}) — ${e.reason || 'No excuse'}`); }); });
             const text = `${SCHOOL.name}\nAbsentees — ${fmt(S.date)}\n\n${lines.length ? lines.join('\n') : 'No absentees today.'}`;
             if (navigator.share) navigator.share({ title: 'Absent List', text }).catch(() => {});
             else window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
         },
-        attendanceStudentStats(sid) { for (const c of CLASSES) { if (rosterOf(c.id).some(s => s.id === sid)) return studentTermStats(c.id, sid); } return null; }
+        attendanceStudentStats(sid) { for (const c of classes()) { if (rosterOf(c.id).some(s => s.id === sid)) return studentTermStats(c.id, sid); } return null; }
     });
 
     // feed report card attendance field
@@ -625,10 +599,11 @@ console.log("✅ attendance.js loaded successfully!");
         };
     }
 
-    // Live cross-device refresh: re-render when classes or attendance change anywhere.
+    // live cross-device refresh
     const origRemoteAtt = UI.onRemoteUpdate ? UI.onRemoteUpdate.bind(UI) : null;
     UI.onRemoteUpdate = function (key) {
         if (origRemoteAtt) origRemoteAtt(key);
+        if (key === 'classes' || key === 'att_records') invalidate();
         if (UI.currentScreen === 'attendance-screen' && (key === 'classes' || key === 'att_records')) render();
     };
 
