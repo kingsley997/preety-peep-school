@@ -1,7 +1,6 @@
 // js/exams.js — Exams: class cards, subject papers, editor (upload / paste / type),
-// A4 preview, print, download, share. Classes/students/teachers come from the shared
-// SchoolData source of truth (canonical 14 classes). Exam FILES sync to every device
-// via Firestore (chunked), cache locally in IndexedDB, and queue while offline.
+// A4 preview, print, download, share. ONE editable class teacher per class (shared across
+// every section); subjects inherit it automatically — no per-subject teacher entry.
 console.log("✅ exams.js loaded successfully!");
 
 (function () {
@@ -11,7 +10,8 @@ console.log("✅ exams.js loaded successfully!");
         view: 'classes', classId: '', search: '', year: '', term: 0, type: 'All',
         subSearch: '', sort: 'manual', status: '', selected: new Set(),
         editId: null, tab: 'upload', previewId: null, undo: null, undoTimer: null,
-        dragId: null, file: null, busy: false, cached: new Set(), pending: new Set()
+        dragId: null, file: null, busy: false, cached: new Set(), pending: new Set(),
+        teacherEditClass: ''
     };
     UI.exams = S;
 
@@ -19,10 +19,9 @@ console.log("✅ exams.js loaded successfully!");
     const dstr = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const today = () => dstr(new Date());
     const TYPES = ['Mid-Term', 'End of Term', 'Mock', 'Class Test'];
-    const CHUNK = 700000;              // base64 chars per Firestore doc (< 1 MiB limit)
-    const MAX_FILE = 10 * 1024 * 1024; // 10 MB original
+    const CHUNK = 700000;
+    const MAX_FILE = 10 * 1024 * 1024;
 
-    // ================= SINGLE SOURCE OF TRUTH =================
     const CORE = {
         'Pre-School': ['Literacy', 'Numeracy', 'Creative Arts', 'Environmental Studies', 'Ghanaian Language'],
         'Lower Primary': ['English Language', 'Mathematics', 'Science', 'Social Studies', 'RME', 'ICT', 'French', 'Ghanaian Language', 'Creative Arts'],
@@ -63,13 +62,12 @@ console.log("✅ exams.js loaded successfully!");
         return ((live && live.students) || []).length;
     };
 
-    // js/exams.js — REPLACE the existing `const SCHOOL = { ... };` line with:
-    const SCHOOL = window.SchoolInfoProxy ? SchoolInfoProxy() : { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
+    const SCHOOL = { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
+
     const papers = () => Store.get('exam_papers') || [];
     const savePapers = list => Store.set('exam_papers', list);
     const officer = () => (UI.currentSession && UI.currentSession.username) || 'Unknown';
 
-    // One-time remap of legacy exam class ids → canonical store ids.
     const EXAM_ID_MAP = {
         nursery: 'class_nursery1', kg1: 'class_kg1', kg2: 'class_kg2',
         primary1: 'class_basic1', primary2: 'class_basic2', primary3: 'class_basic3',
@@ -90,13 +88,12 @@ console.log("✅ exams.js loaded successfully!");
         Store.set('exam_classids_v2', true);
     }
 
-    // ================= CLOUD FILE STORE (chunked) =================
+    // ================= CLOUD FILE STORE =================
     function fileCol() {
         if (!window.Sync || !Sync.db) return null;
         const schoolId = (typeof SYNC_SCHOOL_ID !== 'undefined') ? SYNC_SCHOOL_ID : 'school-main';
         return Sync.db.collection('schools').doc(schoolId).collection('examfiles');
     }
-
     let dbPromise = null;
     function idb() {
         if (dbPromise) return dbPromise;
@@ -156,22 +153,17 @@ console.log("✅ exams.js loaded successfully!");
             } catch (e) { resolve(); }
         });
     }
-
     async function cloudUpload(id, dataUrl, meta, onProgress) {
         const col = fileCol();
         if (!col) throw new Error('offline');
-        const comma = dataUrl.indexOf(',');
-        const b64 = dataUrl.slice(comma + 1);
+        const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
         const total = Math.ceil(b64.length / CHUNK);
         const ts = Date.now();
         for (let i = 0; i < total; i++) {
             await col.doc(id + '_' + i).set({ v: b64.slice(i * CHUNK, (i + 1) * CHUNK), updatedAt: ts, officer: officer() });
             if (onProgress) onProgress(i + 1, total);
         }
-        await col.doc(id + '_meta').set({
-            v: { id, name: meta.name, size: meta.size, mime: meta.mime, chunks: total },
-            updatedAt: ts, officer: officer()
-        });
+        await col.doc(id + '_meta').set({ v: { id, name: meta.name, size: meta.size, mime: meta.mime, chunks: total }, updatedAt: ts, officer: officer() });
     }
     async function cloudMeta(id) {
         const col = fileCol(); if (!col) return null;
@@ -200,8 +192,6 @@ console.log("✅ exams.js loaded successfully!");
         batch.delete(col.doc(id + '_meta'));
         try { await batch.commit(); } catch (e) {}
     }
-
-    // Pending upload queue (survives reloads, syncs as metadata)
     const queue = () => Store.get('exam_upload_queue') || [];
     const setQueue = q => Store.set('exam_upload_queue', q);
     async function enqueue(id, dataUrl, meta) {
@@ -233,7 +223,6 @@ console.log("✅ exams.js loaded successfully!");
         S.busy = false;
         if (UI.currentScreen === 'exams-screen') render();
     }
-
     async function ensureFile(id, onProgress) {
         const hit = await cacheGet(id);
         if (hit) { S.cached.add(id); return hit; }
@@ -241,7 +230,6 @@ console.log("✅ exams.js loaded successfully!");
         if (url) { await cacheSet(id, url); return url; }
         return null;
     }
-
     function fileBadge(p) {
         if (!p.hasFile) return '';
         if (S.pending.has(p.id) || queue().includes(p.id)) return '<span class="exm-cloud exm-cloud-wait">⏳ Uploading</span>';
@@ -251,7 +239,7 @@ console.log("✅ exams.js loaded successfully!");
         return '<span class="exm-cloud exm-cloud-wait">⏳ Awaiting upload</span>';
     }
 
-    // ================= ACADEMIC HELPERS =================
+    // ================= ACADEMIC =================
     function academic() {
         const n = new Date(), m = n.getMonth(), y = n.getFullYear();
         if (m >= 8) return { term: 1, year: `${y}/${y + 1}` };
@@ -281,7 +269,7 @@ console.log("✅ exams.js loaded successfully!");
             const c = cls(classId) || { name: classId, teacher: '' };
             return {
                 id: 'exm_seed_' + classId + '_' + i, classId, className: c.name, subject,
-                teacher: teacherOf(c) || c.teacher || 'Class Teacher', type,
+                teacher: teacherOf(c) || 'Class Teacher', type,
                 date: today(), duration: dur || '1 hour 30 mins', marks: marks || 100,
                 instructions: 'Answer ALL questions in Section A and any THREE in Section B. Write neatly. Calculators are not allowed.',
                 status, source, fileName: '', fileSize: 0, fileMime: '',
@@ -305,7 +293,7 @@ console.log("✅ exams.js loaded successfully!");
             mk('class_jhs3', 'Mathematics', 'Mock', 'ready', 'paste', math, 1),
             mk('class_jhs3', 'English Language', 'Mock', 'ready', 'paste', eng, 2),
             mk('class_jhs3', 'Integrated Science', 'Mock', 'draft', 'paste', sci, 3),
-            mk('class_kg2', 'Numeracy', 'Class Test', 'ready', 'paste', `<h3>Count and write</h3><ol><li>Count the balls: ⚽⚽⚽⚽ = ____</li><li>Write the number that comes after <b>19</b>.</li><li>Draw <b>5</b> stars.</li></ol>`, 1, 20, '30 mins'),
+            mk('class_kg2', 'Numeracy', 'Class Test', 'ready', 'paste', `<h3>Count and write</h3><ol><li>Count the balls: ⚽⚽⚽ = ____</li><li>Write the number that comes after <b>19</b>.</li><li>Draw <b>5</b> stars.</li></ol>`, 1, 20, '30 mins'),
             mk('class_kg2', 'Literacy', 'Class Test', 'ready', 'paste', `<h3>Letter sounds</h3><ol><li>Circle the letter <b>B</b>: &nbsp; A &nbsp; B &nbsp; D &nbsp; P</li><li>Match: <b>cat</b> 🐱 &nbsp; <b>sun</b> ☀️</li><li>Trace: a &nbsp; e &nbsp; i &nbsp; o &nbsp; u</li></ol>`, 2, 20, '30 mins'),
             mk('class_kg2', 'Creative Arts', 'Class Test', 'draft', 'typed', `<h3>Colour and draw</h3><ol><li>Colour the Ghana flag correctly.</li><li>Draw your favourite fruit.</li></ol>`, 3, 20, '40 mins')
         ]);
@@ -324,6 +312,23 @@ console.log("✅ exams.js loaded successfully!");
             const d = document.createElement('aside'); d.id = 'exm-drawer'; d.setAttribute('aria-label', 'Exam subject editor'); document.body.appendChild(d);
             const p = document.createElement('div'); p.id = 'exm-preview'; document.body.appendChild(p);
             const u = document.createElement('div'); u.id = 'exams-undo'; u.setAttribute('role', 'status'); document.body.appendChild(u);
+        }
+        if (!document.getElementById('exm-teacher-modal')) {
+            const m = document.createElement('div');
+            m.id = 'exm-teacher-modal';
+            m.style.cssText = 'display:none;position:fixed;inset:0;background:rgba(15,23,42,.6);z-index:12000;justify-content:center;align-items:center;padding:1rem;';
+            m.innerHTML = `
+            <div style="background:var(--color-surface,#fff);border-radius:16px;padding:1.4rem;max-width:400px;width:100%;box-shadow:var(--shadow-lg,0 18px 44px rgba(15,23,42,.2));">
+                <h3 style="margin:0 0 .3rem;color:var(--color-primary);">👩‍ Class Teacher</h3>
+                <p style="margin:0 0 .9rem;font-size:.85rem;color:var(--color-text-muted);">One teacher per class. This name appears on the class card, every subject and every printed paper, and syncs to all devices and sections.</p>
+                <input id="exm-teacher-input" class="form-input" placeholder="e.g. Mr. Kwame Mensah" style="margin-bottom:.9rem;"
+                    onkeydown="if(event.key==='Enter'){event.preventDefault();UI.exmSaveTeacher();}">
+                <div style="display:flex;gap:.6rem;">
+                    <button class="btn exm-ghost" style="flex:1;" onclick="UI.exmCloseTeacher()">Cancel</button>
+                    <button class="btn btn-primary" style="flex:1;" onclick="UI.exmSaveTeacher()">💾 Save Teacher</button>
+                </div>
+            </div>`;
+            document.body.appendChild(m);
         }
     }
     function ensureSidebar() {
@@ -388,7 +393,7 @@ console.log("✅ exams.js loaded successfully!");
         const host = document.getElementById('exm-body');
         const q = S.search.trim().toLowerCase();
         const all = classes();
-        const match = c => !q || c.name.toLowerCase().includes(q) || groupLabel(c).toLowerCase().includes(q) || classPapers(c.id).some(p => p.subject.toLowerCase().includes(q));
+        const match = c => !q || c.name.toLowerCase().includes(q) || groupLabel(c).toLowerCase().includes(q) || teacherOf(c).toLowerCase().includes(q) || classPapers(c.id).some(p => p.subject.toLowerCase().includes(q));
         let html = '';
         GROUPS.forEach(([label]) => {
             const group = all.filter(c => groupLabel(c) === label && match(c));
@@ -400,7 +405,11 @@ console.log("✅ exams.js loaded successfully!");
                 <article class="exm-card" tabindex="0" onclick="UI.exmOpenClass('${c.id}')" onkeydown="if(event.key==='Enter')UI.exmOpenClass('${c.id}')">
                     <div class="exm-card-top">
                         <span class="exm-avatar">${iconOf(c)}</span>
-                        <div><h3>${esc(c.name)}</h3><p class="exm-teacher">${esc(teacherOf(c))}</p></div>
+                        <div><h3>${esc(c.name)}</h3>
+                            <p class="exm-teacher">${esc(teacherOf(c))}
+                                <button class="exm-teacher-edit" title="Edit class teacher" onclick="event.stopPropagation();UI.exmEditTeacher('${c.id}')">✏️</button>
+                            </p>
+                        </div>
                         <span class="exm-roll">${rollOf(c)} pupils</span>
                     </div>
                     <div class="exm-progress-line"><span>${st.uploaded} / ${st.expected} subjects uploaded</span><span>${st.pct}%</span></div>
@@ -418,13 +427,13 @@ console.log("✅ exams.js loaded successfully!");
             });
             html += `</div></div>`;
         });
-        host.innerHTML = html || `<div class="exm-empty"><div class="exm-empty-icon">🔍</div><h3>No classes match “${esc(S.search)}”</h3><p>Try a class name like Basic 4, or a subject like Mathematics.</p></div>`;
+        host.innerHTML = html || `<div class="exm-empty"><div class="exm-empty-icon">🔍</div><h3>No classes match “${esc(S.search)}”</h3><p>Try a class name like Basic 4, a teacher name, or a subject like Mathematics.</p></div>`;
     }
 
     function subjectRows(list) {
         let rows = [...list];
         const q = S.subSearch.trim().toLowerCase();
-        if (q) rows = rows.filter(p => p.subject.toLowerCase().includes(q) || p.teacher.toLowerCase().includes(q));
+        if (q) rows = rows.filter(p => p.subject.toLowerCase().includes(q));
         if (S.status) rows = rows.filter(p => p.status === S.status);
         if (S.sort === 'name') rows.sort((a, b) => a.subject.localeCompare(b.subject));
         else if (S.sort === 'new') rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -442,6 +451,7 @@ console.log("✅ exams.js loaded successfully!");
         const st = stats(c.id);
         const rows = subjectRows(classPapers(c.id));
         const views = Store.get('exam_views') || [];
+        const tName = teacherOf(c);
         host.innerHTML = `
         <nav class="exm-crumb"><a href="#" onclick="UI.exmBack();return false;">Exams</a> <span>›</span> <strong>${esc(c.name)}</strong></nav>
         <div class="exm-class-head">
@@ -449,7 +459,9 @@ console.log("✅ exams.js loaded successfully!");
                 <span class="exm-avatar big">${iconOf(c)}</span>
                 <div>
                     <h2>${esc(c.name)}</h2>
-                    <p class="text-muted">${esc(teacherOf(c))} · Term ${S.term}, ${S.year} · ${rollOf(c)} pupils</p>
+                    <p class="text-muted">👩‍🏫 ${esc(tName)}
+                        <button class="exm-teacher-edit" title="Edit class teacher" onclick="UI.exmEditTeacher('${c.id}')">✏️</button>
+                        · Term ${S.term}, ${S.year} · ${rollOf(c)} pupils</p>
                     <div class="exm-progress-line"><span>${st.uploaded} / ${st.expected} subjects uploaded</span><span>${st.ready} ready</span></div>
                     <div class="exm-bar wide"><i style="width:${st.pct}%"></i></div>
                 </div>
@@ -494,7 +506,7 @@ console.log("✅ exams.js loaded successfully!");
                 <span class="exm-sub-icon">${subjIcon(p.subject)}</span>
                 <div class="exm-sub-main">
                     <button class="exm-sub-name" onclick="UI.exmPreview('${p.id}')">${esc(p.subject)}</button>
-                    <span class="exm-sub-teacher">${esc(p.teacher)}</span>
+                    <span class="exm-sub-teacher">👩‍🏫 ${esc(tName)}</span>
                     <div class="exm-meta">
                         <span>${esc(p.type)}</span><span>${fmtDate(p.date)}</span><span>${esc(p.duration || '—')}</span><span>${p.marks || 100} marks</span>
                         ${srcBadge(p.source)}${statBadge(p.status)}${fileBadge(p)}
@@ -510,7 +522,7 @@ console.log("✅ exams.js loaded successfully!");
                     <button class="exm-icon danger" title="Delete" onclick="UI.exmDelete('${p.id}')">🗑️</button>
                 </div>
             </div>`).join('')}</div>`
-        : `<div class="exm-empty"><div class="exm-empty-icon">🗂️</div><h3>No exam subjects yet for ${esc(c.name)}</h3><p>Add a subject, then upload a PDF/Word file or paste the paper straight from Microsoft Word. Files sync to every device automatically.</p><button class="btn btn-primary" onclick="UI.exmOpenEditor('')">＋ Add First Subject</button></div>`}`;
+        : `<div class="exm-empty"><div class="exm-empty-icon">🗂️</div><h3>No exam subjects yet for ${esc(c.name)}</h3><p>Add a subject, then upload a PDF/Word file or paste the paper straight from Microsoft Word. The class teacher (${esc(tName)}) is applied automatically.</p><button class="btn btn-primary" onclick="UI.exmOpenEditor('')">＋ Add First Subject</button></div>`}`;
         const si = document.getElementById('exm-subsearch');
         if (si && document.activeElement && document.activeElement.id === 'exm-subsearch') { si.focus(); si.setSelectionRange(si.value.length, si.value.length); }
     }
@@ -518,6 +530,7 @@ console.log("✅ exams.js loaded successfully!");
     // ================= A4 PAPER =================
     function paperHTML(p) {
         const c = cls(p.classId) || { name: p.className };
+        const tName = (c && c.id ? teacherOf(c) : '') || p.teacher || 'Class Teacher';
         const body = p.html && p.html.trim() ? p.html : '<p class="exm-nofile">This paper is stored as an attached file. Use <b>Download original</b> to open it.</p>';
         return `
         <section class="exam-page">
@@ -531,12 +544,12 @@ console.log("✅ exams.js loaded successfully!");
             </header>
             <table class="exam-meta">
                 <tr><td><b>Class:</b> ${esc(c.name)}</td><td><b>Subject:</b> ${esc(p.subject)}</td><td><b>Date:</b> ${fmtDate(p.date)}</td></tr>
-                <tr><td><b>Duration:</b> ${esc(p.duration || '—')}</td><td><b>Total Marks:</b> ${p.marks || 100}</td><td><b>Teacher:</b> ${esc(p.teacher)}</td></tr>
+                <tr><td><b>Duration:</b> ${esc(p.duration || '—')}</td><td><b>Total Marks:</b> ${p.marks || 100}</td><td><b>Teacher:</b> ${esc(tName)}</td></tr>
             </table>
             <p class="exam-name">Name: ______________________________________ &nbsp;&nbsp; Index No: ______________</p>
             ${p.instructions ? `<div class="exam-instr"><b>INSTRUCTIONS:</b> ${esc(p.instructions)}</div>` : ''}
             <div class="exam-body">${body}</div>
-            <footer class="exam-foot">END OF PAPER · ${esc(c.name)} ${esc(p.subject)} · Set by ${esc(p.teacher)}</footer>
+            <footer class="exam-foot">END OF PAPER · ${esc(c.name)} ${esc(p.subject)} · Set by ${esc(tName)}</footer>
         </section>`;
     }
     const A4_CSS = `
@@ -627,7 +640,13 @@ console.log("✅ exams.js loaded successfully!");
                     </select>
                     <input id="exm-subject-other" class="form-input" style="margin-top:.5rem;${known ? '' : 'display:none;'}" placeholder="Type custom subject" value="${known ? esc(p.subject) : ''}">
                 </div>
-                <div class="form-group"><label>Subject Teacher *</label><input id="exm-teacher" class="form-input" value="${esc(p ? p.teacher : teacherOf(c))}"></div>
+                <div class="form-group"><label>Class Teacher</label>
+                    <div class="exm-teacher-tile">
+                        <span id="exm-teacher-name">👩‍🏫 ${esc(teacherOf(c))}</span>
+                        <button type="button" class="btn exm-ghost exm-sm" onclick="UI.exmEditTeacher('${c.id}')">✏️ Change</button>
+                    </div>
+                    <small class="exm-hint">One teacher per class — applied to every subject automatically. No per-subject teacher needed.</small>
+                </div>
                 <div class="form-group"><label>Exam Type *</label><select id="exm-type" class="form-select">${TYPES.map(t => `<option ${p && p.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
                 <div class="form-group"><label>Exam Date</label><input type="date" id="exm-date" class="form-input" value="${p ? p.date : today()}"></div>
                 <div class="form-group"><label>Duration</label><input id="exm-duration" class="form-input" placeholder="1 hour 30 mins" value="${esc(p ? p.duration : '1 hour 30 mins')}"></div>
@@ -757,10 +776,9 @@ console.log("✅ exams.js loaded successfully!");
         const c = cls(S.classId);
         let subject = document.getElementById('exm-subject').value;
         if (subject === '__other') subject = document.getElementById('exm-subject-other').value.trim();
-        const teacher = document.getElementById('exm-teacher').value.trim();
         const type = document.getElementById('exm-type').value;
         if (!subject) return alert('Choose a subject name (or type a custom one).');
-        if (!teacher) return alert('Enter the subject teacher.');
+        const teacher = teacherOf(c) || 'Class Teacher';
         const pasteEl = document.getElementById('exm-editor-paste');
         const typeEl = document.getElementById('exm-editor-type');
         const pasteHTMLv = pasteEl ? pasteEl.innerHTML.trim() : '';
@@ -909,7 +927,7 @@ console.log("✅ exams.js loaded successfully!");
         drainQueue();
     }
 
-    // ================= NAV INTEGRATION =================
+    // ================= NAV =================
     const origModule = UI.navigateToModule.bind(UI);
     UI.navigateToModule = function (m) {
         if (m === 'exams') { showExams(); return; }
@@ -923,14 +941,8 @@ console.log("✅ exams.js loaded successfully!");
     };
     const origSettings = UI.openAdminSettings.bind(UI);
     UI.openAdminSettings = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; origSettings(); syncActive(); };
-    if (UI.openFinance) {
-        const origFin = UI.openFinance.bind(UI);
-        UI.openFinance = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; origFin(); syncActive(); };
-    }
-    if (UI.openAttendance) {
-        const origAtt = UI.openAttendance.bind(UI);
-        UI.openAttendance = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; origAtt(); syncActive(); };
-    }
+    if (UI.openFinance) { const o = UI.openFinance.bind(UI); UI.openFinance = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; o(); syncActive(); }; }
+    if (UI.openAttendance) { const o = UI.openAttendance.bind(UI); UI.openAttendance = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; o(); syncActive(); }; }
     const origRemote = UI.onRemoteUpdate ? UI.onRemoteUpdate.bind(UI) : null;
     UI.onRemoteUpdate = function (key) {
         if (origRemote) origRemote(key);
@@ -1028,7 +1040,8 @@ console.log("✅ exams.js loaded successfully!");
         },
         exmShare(id) {
             const p = papers().find(x => x.id === id); if (!p) return;
-            const text = `${SCHOOL.name}\n${p.className} — ${p.subject}\n${p.type}, Term ${p.term} (${p.year})\nDate: ${fmtDate(p.date)} · Duration: ${p.duration} · Marks: ${p.marks}\nTeacher: ${p.teacher}`;
+            const c = cls(p.classId);
+            const text = `${SCHOOL.name}\n${p.className} — ${p.subject}\n${p.type}, Term ${p.term} (${p.year})\nDate: ${fmtDate(p.date)} · Duration: ${p.duration} · Marks: ${p.marks}\nTeacher: ${teacherOf(c) || p.teacher}`;
             if (navigator.share) { navigator.share({ title: `${p.className} ${p.subject}`, text }).catch(() => {}); return; }
             window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
         },
@@ -1111,6 +1124,32 @@ console.log("✅ exams.js loaded successfully!");
             else if (id === 'v_draft') { S.status = 'draft'; S.sort = 'new'; }
             else { const v = (Store.get('exam_views') || []).find(x => x.id === id); if (v) Object.assign(S, v.filters); }
             renderClass();
+        },
+        // ---- ONE editable class teacher, shared across every section ----
+        exmEditTeacher(cid) {
+            ensureChrome();
+            S.teacherEditClass = cid;
+            const c = cls(cid);
+            const m = document.getElementById('exm-teacher-modal');
+            const inp = document.getElementById('exm-teacher-input');
+            if (inp) inp.value = teacherOf(c);
+            if (m) m.style.display = 'flex';
+            setTimeout(() => { if (inp) { inp.focus(); inp.select(); } }, 60);
+        },
+        exmCloseTeacher() { const m = document.getElementById('exm-teacher-modal'); if (m) m.style.display = 'none'; S.teacherEditClass = ''; },
+        exmSaveTeacher() {
+            const cid = S.teacherEditClass;
+            const inp = document.getElementById('exm-teacher-input');
+            const name = inp ? inp.value.trim() : '';
+            if (!name) return alert('Please enter the class teacher’s name.');
+            const list = Store.get('classes') || [];
+            const target = list.find(c => c.id === cid);
+            if (target) { target.teacher = name; Store.set('classes', list); }
+            const tile = document.getElementById('exm-teacher-name');
+            if (tile) tile.textContent = '👩‍🏫 ' + name;
+            UI.exmCloseTeacher();
+            render();
+            UI.toast(`Class teacher updated to ${name} — synced everywhere`, 'success');
         }
     });
 
