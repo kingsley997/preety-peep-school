@@ -1,6 +1,6 @@
 // js/attendance.js — Attendance module: overview, charts, class cards, mark register,
-// history, reports, student term view. Uses the existing design system, Store/Sync,
-// sidebar, header and system colors only. Loads AFTER navigation.js, BEFORE app.js.
+// history, reports, student term view. Reads classes/students/teachers from the shared
+// SchoolData source of truth (canonical 14 classes). Loads AFTER navigation.js, BEFORE app.js.
 console.log("✅ attendance.js loaded successfully!");
 
 (function () {
@@ -45,65 +45,59 @@ console.log("✅ attendance.js loaded successfully!");
     function termOf(s) { const d = parse(s), m = d.getMonth(), y = d.getFullYear(); if (m >= 8) return { term: 1, year: `${y}/${y + 1}` }; if (m <= 3) return { term: 2, year: `${y - 1}/${y}` }; return { term: 3, year: `${y - 1}/${y}` }; }
     function years() { const y = new Date().getFullYear(); return [`${y - 1}/${y}`, `${y}/${y + 1}`, `${y + 1}/${y + 2}`]; }
 
-    const CLASSES = [
-        { id: 'class_nursery1', name: 'Nursery', level: 'Preschool', teacher: 'Madam Abena Owusu' },
-        { id: 'class_kg1', name: 'KG 1', level: 'KG', teacher: 'Madam Esi Nyarko' },
-        { id: 'class_kg2', name: 'KG 2', level: 'KG', teacher: 'Madam Adjoa Larbi' },
-        { id: 'class_basic1', name: 'Primary 1', level: 'Primary', teacher: 'Madam Ama Serwaa' },
-        { id: 'class_basic2', name: 'Primary 2', level: 'Primary', teacher: 'Madam Efua Ansah' },
-        { id: 'class_basic3', name: 'Primary 3', level: 'Primary', teacher: 'Mr. Yaw Boateng' },
-        { id: 'class_basic4', name: 'Primary 4', level: 'Primary', teacher: 'Mr. Kwame Mensah' },
-        { id: 'class_basic5', name: 'Primary 5', level: 'Primary', teacher: 'Mr. Kojo Antwi' },
-        { id: 'class_basic6', name: 'Primary 6', level: 'Primary', teacher: 'Madam Dede Nyarko' },
-        { id: 'class_jhs1', name: 'JHS 1', level: 'JHS', teacher: 'Mr. Nii Armah Quartey' },
-        { id: 'class_jhs2', name: 'JHS 2', level: 'JHS', teacher: 'Mr. Yaw Darko' },
-        { id: 'class_jhs3', name: 'JHS 3', level: 'JHS', teacher: 'Mr. Kofi Adjei' }
-    ];
-    const LEVELS = ['Preschool', 'KG', 'Primary', 'JHS'];
+    // Canonical 14 classes / 4 levels — same names, teachers and live counts as every other section.
+    const CLASSES = (window.SchoolData ? SchoolData.list() : [
+        { id: 'class_creche',   name: 'Creche',    group: 'Pre-School',    teacher: 'Madam Abena Owusu' },
+        { id: 'class_nursery1', name: 'Nursery 1', group: 'Pre-School',    teacher: 'Madam Abena Owusu' },
+        { id: 'class_nursery2', name: 'Nursery 2', group: 'Pre-School',    teacher: 'Madam Esi Nyarko' },
+        { id: 'class_kg1',      name: 'KG 1',      group: 'Pre-School',    teacher: 'Madam Esi Nyarko' },
+        { id: 'class_kg2',      name: 'KG 2',      group: 'Pre-School',    teacher: 'Madam Adjoa Larbi' },
+        { id: 'class_basic1',   name: 'Basic 1',   group: 'Lower Primary', teacher: 'Madam Ama Serwaa' },
+        { id: 'class_basic2',   name: 'Basic 2',   group: 'Lower Primary', teacher: 'Madam Efua Ansah' },
+        { id: 'class_basic3',   name: 'Basic 3',   group: 'Lower Primary', teacher: 'Mr. Yaw Boateng' },
+        { id: 'class_basic4',   name: 'Basic 4',   group: 'Upper Primary', teacher: 'Mr. Kwame Mensah' },
+        { id: 'class_basic5',   name: 'Basic 5',   group: 'Upper Primary', teacher: 'Mr. Kojo Antwi' },
+        { id: 'class_basic6',   name: 'Basic 6',   group: 'Upper Primary', teacher: 'Madam Dede Nyarko' },
+        { id: 'class_jhs1',     name: 'JHS 1',     group: 'JHS',           teacher: 'Mr. Nii Armah Quartey' },
+        { id: 'class_jhs2',     name: 'JHS 2',     group: 'JHS',           teacher: 'Mr. Yaw Darko' },
+        { id: 'class_jhs3',     name: 'JHS 3',     group: 'JHS',           teacher: 'Mr. Kofi Adjei' }
+    ]).map(c => ({ id: c.id, name: c.name, level: c.group || c.level, teacher: c.teacher }));
+    const LEVELS = ['Pre-School', 'Lower Primary', 'Upper Primary', 'JHS'];
     const cls = id => CLASSES.find(c => c.id === id);
     const SCHOOL = { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
     const REASONS = ['Sick', 'Family issue', 'Travel', 'No excuse', 'Other'];
-    const MALE = ['Kwame', 'Kofi', 'Yaw', 'Kojo', 'Kwabena', 'Kwaku', 'Nii', 'Tetteh', 'Adjei', 'Boateng', 'Mensah', 'Owusu', 'Appiah', 'Asante', 'Osei', 'Darko', 'Antwi', 'Quartey', 'Aryee', 'Nortey'];
-    const FEMALE = ['Ama', 'Akosua', 'Adwoa', 'Abena', 'Efua', 'Esi', 'Yaa', 'Akua', 'Dede', 'Adjoa', 'Naa', 'Ayeley', 'Mabel', 'Gifty', 'Priscilla', 'Vida', 'Selina', 'Josephine', 'Comfort', 'Emelia'];
-    const SUR = ['Mensah', 'Boateng', 'Owusu', 'Asante', 'Appiah', 'Osei', 'Darko', 'Antwi', 'Quartey', 'Aryee', 'Nortey', 'Adjei', 'Agyeman', 'Bediako', 'Nyarko', 'Larbi', 'Ansah', 'Amankwah', 'Oppong', 'Serwaa'];
     let rngState = 20260101;
     const rnd = () => { rngState = (rngState * 1103515245 + 12345) & 0x7fffffff; return rngState; };
 
-    const rosters = () => Store.get('att_rosters') || {};
     const records = () => Store.get('att_records') || {};
     const key = (d, c) => d + '|' + c;
     const getRec = (d, c) => records()[key(d, c)] || null;
 
+    // Single source of truth: students come live from the shared classes store.
     function rosterOf(cid) {
-        const seeded = rosters()[cid] || [];
-        const real = (Store.get('classes') || []).find(c => c.id === cid);
-        const merged = seeded.slice();
-        if (real && real.students) real.students.forEach(s => { if (!merged.some(m => m.id === s.id)) merged.push({ id: s.id, sid: s.sid || ('MZRC-' + s.id.slice(-4)), name: s.name, gender: s.gender || 'boy', phone: s.phone || '024 000 0000' }); });
-        return merged;
+        const live = (Store.get('classes') || []).find(c => c.id === cid);
+        return ((live && live.students) || []).map(s => ({
+            id: s.id, sid: s.sid || ('MZRC-' + String(s.id).slice(-4)),
+            name: s.name, gender: s.gender || 'boy', phone: s.phone || '024 000 0000'
+        }));
     }
 
+    // Seed realistic history ONLY for classes that already have real students.
+    // No mock students are created; if the school is empty we wait until students exist.
     function seed() {
         if (Store.get('att_seeded')) return;
+        const withStudents = CLASSES.filter(c => rosterOf(c.id).length > 0);
+        if (!withStudents.length) return;
         rngState = 20260101;
-        const R = {}, REC = {};
+        const REC = {};
         const days = lastSchoolDays(22);
-        let sid = 0;
-        CLASSES.forEach((c, ci) => {
-            const n = c.id === 'class_basic4' ? 28 : c.level === 'Preschool' ? 18 : c.level === 'KG' ? 22 : c.level === 'JHS' ? 30 : 26;
-            const students = [];
-            for (let i = 0; i < n; i++) {
-                const girl = rnd() % 2 === 0;
-                const first = (girl ? FEMALE : MALE)[rnd() % (girl ? FEMALE.length : MALE.length)];
-                const sur = SUR[rnd() % SUR.length];
-                sid++;
-                students.push({ id: 'att_' + c.id + '_' + i, sid: 'MZRC-26-' + pad(sid).padStart(3, '0'), name: first + ' ' + sur, gender: girl ? 'girl' : 'boy', phone: '0' + ['24', '54', '55', '20', '27', '59'][rnd() % 6] + ' ' + (100 + rnd() % 900) + ' ' + (1000 + rnd() % 9000) });
-            }
-            R[c.id] = students;
+        withStudents.forEach((c, ci) => {
+            const roster = rosterOf(c.id);
             days.forEach((d, di) => {
                 const isLast = di === days.length - 1;
                 if (isLast && (c.id === 'class_basic2' || c.id === 'class_jhs2' || c.id === 'class_kg2')) return;
                 const entries = {};
-                students.forEach((s, si) => {
+                roster.forEach(s => {
                     let status = 'present', reason = '', arrival = '';
                     const r = rnd();
                     if (r % 19 === 0) { status = 'absent'; reason = REASONS[rnd() % 4]; }
@@ -111,13 +105,19 @@ console.log("✅ attendance.js loaded successfully!");
                     else if (r % 41 === 0) { status = 'excused'; reason = 'Sick'; }
                     entries[s.id] = { status, reason, arrival };
                 });
-                if (isLast && c.id === 'class_basic4') {
-                    students.forEach((s, si) => { entries[s.id] = { status: si < 24 ? 'present' : si < 26 ? 'absent' : si < 27 ? 'late' : 'excused', reason: si >= 24 && si < 26 ? 'Sick' : si === 27 ? 'Travel' : '', arrival: si === 26 ? '08:20' : '' }; });
+                if (isLast && c.id === 'class_basic4' && roster.length >= 4) {
+                    const n = roster.length;
+                    roster.forEach((s, si) => {
+                        entries[s.id] = {
+                            status: si < n - 4 ? 'present' : si < n - 2 ? 'absent' : si < n - 1 ? 'late' : 'excused',
+                            reason: si >= n - 4 && si < n - 2 ? 'Sick' : si === n - 1 ? 'Travel' : '',
+                            arrival: si === n - 2 ? '08:20' : ''
+                        };
+                    });
                 }
                 REC[key(d, c.id)] = { date: d, classId: c.id, className: c.name, teacher: c.teacher, entries, markedBy: c.teacher, markedAt: '08:' + pad(5 + ci) };
             });
         });
-        Store.set('att_rosters', R);
         Store.set('att_records', REC);
         Store.set('att_seeded', true);
     }
@@ -125,8 +125,9 @@ console.log("✅ attendance.js loaded successfully!");
     // ---------- stats ----------
     function countsFor(d, cid) {
         const rec = getRec(d, cid);
-        const out = { present: 0, absent: 0, late: 0, excused: 0, marked: !!rec, total: rosterOf(cid).length, markedBy: rec ? rec.markedBy : '', markedAt: rec ? rec.markedAt : '', editedBy: rec ? rec.editedBy : '', editedAt: rec ? rec.editedAt : '' };
-        if (rec) Object.values(rec.entries).forEach(e => { out[e.status] = (out[e.status] || 0) + 1; });
+        const roster = rosterOf(cid);
+        const out = { present: 0, absent: 0, late: 0, excused: 0, marked: !!rec, total: roster.length, markedBy: rec ? rec.markedBy : '', markedAt: rec ? rec.markedAt : '', editedBy: rec ? rec.editedBy : '', editedAt: rec ? rec.editedAt : '' };
+        if (rec) roster.forEach(s => { const e = rec.entries[s.id] || { status: 'present' }; out[e.status] = (out[e.status] || 0) + 1; });
         out.rate = rate(out.present, out.absent, out.late);
         return out;
     }
@@ -347,7 +348,7 @@ console.log("✅ attendance.js loaded successfully!");
             <button class="btn att-ghost att-sm" onclick="UI.attAllPresent()">✅ Mark All Present</button>
             <button class="btn att-ghost att-sm" onclick="UI.attReset()">↺ Reset</button>
         </div>
-        <div class="att-students" id="att-students">${roster.map(s => studentRow(s)).join('')}</div>
+        <div class="att-students" id="att-students">${roster.length ? roster.map(s => studentRow(s)).join('') : '<div class="att-empty">No students in this class yet. Add students in the Feeding Fee class portal — they appear here automatically.</div>'}</div>
         <div class="att-savebar" id="att-savebar"><span id="att-savebar-sum">${savebarText(t)}</span><button class="btn btn-primary" onclick="UI.attSave()">💾 Save Attendance</button></div>`;
         applyMarkFilter();
         if (document.activeElement && document.activeElement.id === 'att-msearch') { const i = $('att-msearch'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
@@ -370,7 +371,7 @@ console.log("✅ attendance.js loaded successfully!");
             <div class="att-seg-wrap">${seg}</div>${extra}</div>`;
     }
     function avatarColor(id) { let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; const c = ['var(--color-primary,#0f172a)', 'var(--color-info,#2563eb)', 'var(--color-success,#059669)', 'var(--color-warning,#d97706)', 'var(--color-accent,#f59e0b)']; return c[h % c.length]; }
-    function updateRow(sid) { const row = document.querySelector(`.att-stu[data-sid="${sid}"]`); if (!row) return; const s = rosterOf(S.markClass).find(x => x.id === sid); row.outerHTML = studentRow(s); applyMarkFilter(); }
+    function updateRow(sid) { const row = document.querySelector(`.att-stu[data-sid="${sid}"]`); if (!row) return; const s = rosterOf(S.markClass).find(x => x.id === sid); if (!s) return; row.outerHTML = studentRow(s); applyMarkFilter(); }
     function updateSummary() { const t = draftCounts(); const p = $('att-pills'); if (p) p.innerHTML = pillHtml(t); const b = $('att-savebar-sum'); if (b) b.textContent = savebarText(t); }
     function applyMarkFilter() {
         const q = S.markSearch.toLowerCase();
@@ -432,7 +433,7 @@ console.log("✅ attendance.js loaded successfully!");
         list.forEach(c => rosterOf(c.id).forEach(s => { const t = studentTermStats(c.id, s.id); if (t.total && (t.rate < 80 || consecAbsent(t) >= 3)) chronic.push({ c, s, t }); }));
         chronic.sort((a, b) => a.t.rate - b.t.rate);
         const chronicRows = chronic.length ? chronic.map(({ c, s, t }) => `<div class="att-chronic"><button class="att-stu-name" onclick="UI.attOpenStudent('${c.id}','${s.id}')">${esc(s.name)}</button><span class="att-stu-meta">${esc(c.name)} · ${t.rate}% · ${t.absent} absences${consecAbsent(t) >= 3 ? ' · ' + consecAbsent(t) + ' in a row' : ''}</span></div>`).join('') : '<p class="att-empty">No chronic absentees. 🎉</p>';
-        const rc = S.repClass || CLASSES[6].id;
+        const rc = S.repClass || (CLASSES.find(c => c.id === 'class_basic4') || CLASSES[0]).id;
         return `
         <div class="att-report-actions">
             <select class="form-select" onchange="UI.attSet('repClass',this.value)">${CLASSES.map(c => `<option value="${c.id}" ${rc === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
@@ -486,7 +487,7 @@ console.log("✅ attendance.js loaded successfully!");
     function registerHTML(cid, d) {
         const c = cls(cid); const roster = rosterOf(cid).slice().sort((a, b) => a.name.localeCompare(b.name)); const rec = getRec(d, cid);
         const mark = st => ({ present: 'P', absent: 'A', late: 'L', excused: 'E' }[st] || 'P');
-        const rows = roster.map((s, i) => { const e = rec ? rec.entries[s.id] : { status: 'present' }; return `<tr><td>${i + 1}</td><td style="text-align:left">${esc(s.name)}</td><td>${esc(s.sid)}</td><td>${s.gender === 'girl' ? 'F' : 'M'}</td><td><b>${mark(e.status)}</b></td><td style="text-align:left">${esc(e.reason || e.arrival || '')}</td></tr>`; }).join('');
+        const rows = roster.map((s, i) => { const e = rec ? (rec.entries[s.id] || { status: 'present' }) : { status: 'present' }; return `<tr><td>${i + 1}</td><td style="text-align:left">${esc(s.name)}</td><td>${esc(s.sid)}</td><td>${s.gender === 'girl' ? 'F' : 'M'}</td><td><b>${mark(e.status)}</b></td><td style="text-align:left">${esc(e.reason || e.arrival || '')}</td></tr>`; }).join('');
         return `<div style="font-family:'Segoe UI',Arial,sans-serif;color:#111;max-width:720px;margin:0 auto;padding:16px;">
             <div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px;">
                 <div style="font-size:18px;font-weight:800;color:#0f172a">${SCHOOL.name}</div>
@@ -494,7 +495,7 @@ console.log("✅ attendance.js loaded successfully!");
                 <div style="font-size:14px;font-weight:800;letter-spacing:1px;margin-top:6px">DAILY ATTENDANCE REGISTER</div>
             </div>
             <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px"><span><b>Class:</b> ${esc(c.name)}</span><span><b>Date:</b> ${fmt(d)}</span><span><b>Teacher:</b> ${esc(c.teacher)}</span></div>
-            <table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:#f6f1e7"><th style="border:1px solid #111;padding:5px">#</th><th style="border:1px solid #111;padding:5px;text-align:left">Student</th><th style="border:1px solid #111;padding:5px">ID</th><th style="border:1px solid #111;padding:5px">Sex</th><th style="border:1px solid #111;padding:5px">P/A/L/E</th><th style="border:1px solid #111;padding:5px;text-align:left">Reason / Arrival</th></tr></thead><tbody>${rows}</tbody></table>
+            <table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="background:#f6f1e7"><th style="border:1px solid #111;padding:5px">#</th><th style="border:1px solid #111;padding:5px;text-align:left">Student</th><th style="border:1px solid #111;padding:5px">ID</th><th style="border:1px solid #111;padding:5px">Sex</th><th style="border:1px solid #111;padding:5px">P/A/L/E</th><th style="border:1px solid #111;padding:5px;text-align:left">Reason / Arrival</th></tr></thead><tbody>${rows || '<tr><td colspan="6" style="border:1px solid #111;padding:8px;text-align:center">No students in this class.</td></tr>'}</tbody></table>
             <div style="display:flex;justify-content:space-between;margin-top:28px;font-size:12px"><div>_______________________<br>Class Teacher</div><div>_______________________<br>Headteacher</div></div>
             <div style="text-align:center;font-size:10px;color:#6b7280;margin-top:14px">P = Present · A = Absent · L = Late · E = Excused · Generated by Alpha Tech</div>
         </div>`;
@@ -566,10 +567,10 @@ console.log("✅ attendance.js loaded successfully!");
         attBack() { if (history.state && history.state.att && history.state.att !== 'overview') history.back(); else { S.view = 'overview'; render(); const y = S.scroll.overview || 0; requestAnimationFrame(() => window.scrollTo(0, y)); } },
         attMarkSearch(v) { S.markSearch = v; applyMarkFilter(); },
         attMarkFilter(f) { S.markFilter = f; document.querySelectorAll('.att-pills-filter .att-pill').forEach(b => b.classList.toggle('active', b.textContent.toLowerCase() === f)); applyMarkFilter(); },
-        attSet(sid, status) { const e = S.draft[sid]; e.status = status; if (status === 'present') { e.reason = ''; e.note = ''; e.arrival = ''; } if (status === 'late' && !e.arrival) e.arrival = '08:15'; updateRow(sid); updateSummary(); },
-        attReason(sid, v) { S.draft[sid].reason = v; },
-        attNote(sid, v) { S.draft[sid].note = v; },
-        attArrival(sid, v) { S.draft[sid].arrival = v; },
+        attSet(sid, status) { const e = S.draft[sid]; if (!e) return; e.status = status; if (status === 'present') { e.reason = ''; e.note = ''; e.arrival = ''; } if (status === 'late' && !e.arrival) e.arrival = '08:15'; updateRow(sid); updateSummary(); },
+        attReason(sid, v) { if (S.draft[sid]) S.draft[sid].reason = v; },
+        attNote(sid, v) { if (S.draft[sid]) S.draft[sid].note = v; },
+        attArrival(sid, v) { if (S.draft[sid]) S.draft[sid].arrival = v; },
         attAllPresent() { Object.keys(S.draft).forEach(id => S.draft[id] = { status: 'present', reason: '', note: '', arrival: '' }); renderMark(); UI.toast('All students marked present', 'info'); },
         attReset() { const rec = getRec(S.date, S.markClass); Object.keys(S.draft).forEach(id => S.draft[id] = rec && rec.entries[id] ? { ...rec.entries[id] } : { status: 'present', reason: '', note: '', arrival: '' }); renderMark(); UI.toast('Register reset', 'info'); },
         attSave() {
@@ -591,7 +592,7 @@ console.log("✅ attendance.js loaded successfully!");
         attPrintRegister(cid) { printHTML(registerHTML(cid, S.date)); UI.toast('Preparing register…', 'info'); },
         attExportCSV() {
             const rows = [['Class', 'Student', 'ID', 'Status', 'Reason', 'Date']];
-            CLASSES.forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id]; rows.push([c.name, s.name, s.sid, e.status, e.reason || e.arrival || '', S.date]); }); });
+            CLASSES.forEach(c => { const rec = getRec(S.date, c.id); if (!rec) return; rosterOf(c.id).forEach(s => { const e = rec.entries[s.id] || { status: 'present' }; rows.push([c.name, s.name, s.sid, e.status, e.reason || e.arrival || '', S.date]); }); });
             const csv = rows.map(r => r.map(x => `"${String(x).replace(/"/g, '""')}"`).join(',')).join('\n');
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `Attendance_${S.date}.csv`; a.click(); URL.revokeObjectURL(a.href);
             UI.toast('Excel/CSV downloaded', 'success');
@@ -622,6 +623,13 @@ console.log("✅ attendance.js loaded successfully!");
             } catch (e) {}
         };
     }
+
+    // Live cross-device refresh: re-render when classes or attendance change anywhere.
+    const origRemoteAtt = UI.onRemoteUpdate ? UI.onRemoteUpdate.bind(UI) : null;
+    UI.onRemoteUpdate = function (key) {
+        if (origRemoteAtt) origRemoteAtt(key);
+        if (UI.currentScreen === 'attendance-screen' && (key === 'classes' || key === 'att_records')) render();
+    };
 
     ensureSidebar();
 })();

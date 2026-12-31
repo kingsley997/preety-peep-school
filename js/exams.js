@@ -1,6 +1,7 @@
 // js/exams.js — Exams: class cards, subject papers, editor (upload / paste / type),
-// A4 preview, print, download, share. Exam FILES now sync to every device via Firestore
-// (chunked), cache locally in IndexedDB, and queue while offline.
+// A4 preview, print, download, share. Classes/students/teachers come from the shared
+// SchoolData source of truth (canonical 14 classes). Exam FILES sync to every device
+// via Firestore (chunked), cache locally in IndexedDB, and queue while offline.
 console.log("✅ exams.js loaded successfully!");
 
 (function () {
@@ -18,35 +19,76 @@ console.log("✅ exams.js loaded successfully!");
     const dstr = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const today = () => dstr(new Date());
     const TYPES = ['Mid-Term', 'End of Term', 'Mock', 'Class Test'];
-    const PRIMARY_CORE = ['English Language', 'Mathematics', 'Science', 'Social Studies', 'RME', 'ICT', 'French', 'Ghanaian Language', 'Creative Arts'];
-    const JHS_CORE = ['English Language', 'Mathematics', 'Integrated Science', 'Social Studies', 'RME', 'ICT', 'French', 'Ghanaian Language', 'Career Technology'];
-    const KG_CORE = ['Literacy', 'Numeracy', 'Creative Arts', 'Environmental Studies', 'Ghanaian Language'];
-    const NUR_CORE = ['Literacy', 'Numeracy', 'Creative Arts', 'Environmental Studies'];
-    const COMMON = [...new Set([...PRIMARY_CORE, ...JHS_CORE, ...KG_CORE])].sort();
     const CHUNK = 700000;              // base64 chars per Firestore doc (< 1 MiB limit)
     const MAX_FILE = 10 * 1024 * 1024; // 10 MB original
 
-    const CLASSES = [
-        { id: 'nursery', name: 'Nursery', level: 'Preschool', store: ['class_creche', 'class_nursery1', 'class_nursery2'], teacher: 'Madam Abena Owusu', roll: 22, core: NUR_CORE, icon: '🧸' },
-        { id: 'kg1', name: 'KG 1', level: 'Kindergarten', store: ['class_kg1'], teacher: 'Madam Esi Nyarko', roll: 26, core: KG_CORE, icon: '🎨' },
-        { id: 'kg2', name: 'KG 2', level: 'Kindergarten', store: ['class_kg2'], teacher: 'Madam Adjoa Larbi', roll: 28, core: KG_CORE, icon: '🧩' },
-        { id: 'primary1', name: 'Primary 1', level: 'Primary', store: ['class_basic1'], teacher: 'Madam Ama Serwaa', roll: 32, core: PRIMARY_CORE, icon: '📘' },
-        { id: 'primary2', name: 'Primary 2', level: 'Primary', store: ['class_basic2'], teacher: 'Madam Efua Ansah', roll: 30, core: PRIMARY_CORE, icon: '📗' },
-        { id: 'primary3', name: 'Primary 3', level: 'Primary', store: ['class_basic3'], teacher: 'Mr. Yaw Boateng', roll: 31, core: PRIMARY_CORE, icon: '📙' },
-        { id: 'primary4', name: 'Primary 4', level: 'Primary', store: ['class_basic4'], teacher: 'Mr. Kwame Mensah', roll: 34, core: PRIMARY_CORE, icon: '📕' },
-        { id: 'primary5', name: 'Primary 5', level: 'Primary', store: ['class_basic5'], teacher: 'Mr. Kojo Antwi', roll: 29, core: PRIMARY_CORE, icon: '📔' },
-        { id: 'primary6', name: 'Primary 6', level: 'Primary', store: ['class_basic6'], teacher: 'Madam Dede Nyarko', roll: 27, core: PRIMARY_CORE, icon: '📓' },
-        { id: 'jhs1', name: 'JHS 1', level: 'JHS', store: ['class_jhs1'], teacher: 'Mr. Nii Armah Quartey', roll: 35, core: JHS_CORE, icon: '🔬' },
-        { id: 'jhs2', name: 'JHS 2', level: 'JHS', store: ['class_jhs2'], teacher: 'Mr. Yaw Darko', roll: 33, core: JHS_CORE, icon: '🧮' },
-        { id: 'jhs3', name: 'JHS 3', level: 'JHS', store: ['class_jhs3'], teacher: 'Mr. Kofi Adjei', roll: 36, core: JHS_CORE, icon: '🎓' }
+    // ================= SINGLE SOURCE OF TRUTH =================
+    const CORE = {
+        'Pre-School': ['Literacy', 'Numeracy', 'Creative Arts', 'Environmental Studies', 'Ghanaian Language'],
+        'Lower Primary': ['English Language', 'Mathematics', 'Science', 'Social Studies', 'RME', 'ICT', 'French', 'Ghanaian Language', 'Creative Arts'],
+        'Upper Primary': ['English Language', 'Mathematics', 'Science', 'Social Studies', 'RME', 'ICT', 'French', 'Ghanaian Language', 'Creative Arts'],
+        'JHS': ['English Language', 'Mathematics', 'Integrated Science', 'Social Studies', 'RME', 'ICT', 'French', 'Ghanaian Language', 'Career Technology']
+    };
+    const COMMON = [...new Set([...CORE['Lower Primary'], ...CORE['Upper Primary'], ...CORE.JHS, ...CORE['Pre-School']])].sort();
+    const GROUPS = [['Pre-School', 'Pre-School'], ['Lower Primary', 'Lower Primary'], ['Upper Primary', 'Upper Primary'], ['JHS', 'JHS']];
+
+    const FALLBACK = [
+        { id: 'class_creche',   name: 'Creche',    group: 'Pre-School',    teacher: 'Madam Abena Owusu' },
+        { id: 'class_nursery1', name: 'Nursery 1', group: 'Pre-School',    teacher: 'Madam Abena Owusu' },
+        { id: 'class_nursery2', name: 'Nursery 2', group: 'Pre-School',    teacher: 'Madam Esi Nyarko' },
+        { id: 'class_kg1',      name: 'KG 1',      group: 'Pre-School',    teacher: 'Madam Esi Nyarko' },
+        { id: 'class_kg2',      name: 'KG 2',      group: 'Pre-School',    teacher: 'Madam Adjoa Larbi' },
+        { id: 'class_basic1',   name: 'Basic 1',   group: 'Lower Primary', teacher: 'Madam Ama Serwaa' },
+        { id: 'class_basic2',   name: 'Basic 2',   group: 'Lower Primary', teacher: 'Madam Efua Ansah' },
+        { id: 'class_basic3',   name: 'Basic 3',   group: 'Lower Primary', teacher: 'Mr. Yaw Boateng' },
+        { id: 'class_basic4',   name: 'Basic 4',   group: 'Upper Primary', teacher: 'Mr. Kwame Mensah' },
+        { id: 'class_basic5',   name: 'Basic 5',   group: 'Upper Primary', teacher: 'Mr. Kojo Antwi' },
+        { id: 'class_basic6',   name: 'Basic 6',   group: 'Upper Primary', teacher: 'Madam Dede Nyarko' },
+        { id: 'class_jhs1',     name: 'JHS 1',     group: 'JHS',           teacher: 'Mr. Nii Armah Quartey' },
+        { id: 'class_jhs2',     name: 'JHS 2',     group: 'JHS',           teacher: 'Mr. Yaw Darko' },
+        { id: 'class_jhs3',     name: 'JHS 3',     group: 'JHS',           teacher: 'Mr. Kofi Adjei' }
     ];
-    const LEVELS = ['Preschool', 'Kindergarten', 'Primary', 'JHS'];
+
+    const classes = () => (window.SchoolData ? SchoolData.list() : FALLBACK).map(c => ({
+        id: c.id, name: c.name, group: c.group || c.level, level: c.group || c.level, teacher: c.teacher
+    }));
+    const cls = id => classes().find(c => c.id === id);
+    const groupLabel = c => c.group || c.level || (window.SchoolData ? SchoolData.levelGroup(c.name) : 'Lower Primary');
+    const coreOf = c => CORE[groupLabel(c)] || CORE['Lower Primary'];
+    const iconOf = c => ({ 'Pre-School': '🧸', 'Lower Primary': '📘', 'Upper Primary': '📕', 'JHS': '🎓' }[groupLabel(c)] || '📘');
+    const teacherOf = c => (window.SchoolData ? SchoolData.teacher(c.id) : '') || c.teacher || '';
+    const rollOf = c => {
+        if (window.SchoolData) return SchoolData.count(c.id);
+        const live = (Store.get('classes') || []).find(x => x.id === c.id);
+        return ((live && live.students) || []).length;
+    };
+
     const SCHOOL = { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
 
-    const cls = id => CLASSES.find(c => c.id === id);
     const papers = () => Store.get('exam_papers') || [];
     const savePapers = list => Store.set('exam_papers', list);
     const officer = () => (UI.currentSession && UI.currentSession.username) || 'Unknown';
+
+    // One-time remap of legacy exam class ids → canonical store ids.
+    const EXAM_ID_MAP = {
+        nursery: 'class_nursery1', kg1: 'class_kg1', kg2: 'class_kg2',
+        primary1: 'class_basic1', primary2: 'class_basic2', primary3: 'class_basic3',
+        primary4: 'class_basic4', primary5: 'class_basic5', primary6: 'class_basic6',
+        jhs1: 'class_jhs1', jhs2: 'class_jhs2', jhs3: 'class_jhs3'
+    };
+    function migrateExamClassIds() {
+        if (Store.get('exam_classids_v2')) return;
+        const list = papers();
+        let changed = false;
+        list.forEach(p => {
+            const mapped = EXAM_ID_MAP[p.classId];
+            if (mapped) { p.classId = mapped; changed = true; }
+            const c = cls(p.classId);
+            if (c && p.className !== c.name) { p.className = c.name; changed = true; }
+        });
+        if (changed) savePapers(list);
+        Store.set('exam_classids_v2', true);
+    }
 
     // ================= CLOUD FILE STORE (chunked) =================
     function fileCol() {
@@ -218,18 +260,15 @@ console.log("✅ exams.js loaded successfully!");
     }
     function years() { const y = new Date().getFullYear(); return [`${y - 1}/${y}`, `${y}/${y + 1}`, `${y + 1}/${y + 2}`]; }
     function fmtDate(s) { if (!s) return '—'; const d = new Date(s); return isNaN(d) ? s : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }); }
-    function rollOf(c) {
-        const store = Store.get('classes') || [];
-        const n = c.store.reduce((s, id) => { const f = store.find(x => x.id === id); return s + (f && f.students ? f.students.length : 0); }, 0);
-        return n > 0 ? n : c.roll;
-    }
     function scoped(p) { return p.year === S.year && Number(p.term) === Number(S.term) && (S.type === 'All' || p.type === S.type); }
     function classPapers(id) { return papers().filter(p => p.classId === id && scoped(p)).sort((a, b) => (a.order || 0) - (b.order || 0)); }
     function stats(id) {
-        const c = cls(id), list = classPapers(id);
+        const c = cls(id);
+        if (!c) return { uploaded: 0, ready: 0, draft: 0, expected: 0, missing: 0, last: 0, pct: 0 };
+        const list = classPapers(id);
         const ready = list.filter(p => p.status === 'ready' || p.status === 'printed').length;
         const draft = list.filter(p => p.status === 'draft').length;
-        const expected = c.core.length;
+        const expected = coreOf(c).length;
         const last = list.reduce((m, p) => Math.max(m, p.updatedAt || 0), 0);
         return { uploaded: list.length, ready, draft, expected, missing: Math.max(0, expected - list.length), last, pct: expected ? Math.min(100, Math.round(list.length / expected * 100)) : 0 };
     }
@@ -238,14 +277,18 @@ console.log("✅ exams.js loaded successfully!");
     function seed() {
         if (Store.get('exam_seeded')) return;
         const a = academic();
-        const mk = (classId, subject, teacher, type, status, source, fileName, html, i, marks, dur) => ({
-            id: 'exm_seed_' + classId + '_' + i, classId, className: cls(classId).name, subject, teacher, type,
-            date: today(), duration: dur || '1 hour 30 mins', marks: marks || 100,
-            instructions: 'Answer ALL questions in Section A and any THREE in Section B. Write neatly. Calculators are not allowed.',
-            status, source, fileName: fileName || '', fileSize: fileName ? 184320 : 0, fileMime: '',
-            hasFile: false, fileCloud: false, uploadedBy: teacher,
-            html, year: a.year, term: a.term, order: i, updatedAt: Date.now() - i * 86400000
-        });
+        const mk = (classId, subject, type, status, source, html, i, marks, dur) => {
+            const c = cls(classId) || { name: classId, teacher: '' };
+            return {
+                id: 'exm_seed_' + classId + '_' + i, classId, className: c.name, subject,
+                teacher: teacherOf(c) || c.teacher || 'Class Teacher', type,
+                date: today(), duration: dur || '1 hour 30 mins', marks: marks || 100,
+                instructions: 'Answer ALL questions in Section A and any THREE in Section B. Write neatly. Calculators are not allowed.',
+                status, source, fileName: '', fileSize: 0, fileMime: '',
+                hasFile: false, fileCloud: false, uploadedBy: teacherOf(c) || 'Class Teacher',
+                html, year: a.year, term: a.term, order: i, updatedAt: Date.now() - i * 86400000
+            };
+        };
         const eng = `<h3>SECTION A — OBJECTIVES (20 marks)</h3><ol><li>Choose the correct plural form of <b>child</b>.<ol type="a"><li>childs</li><li>children</li><li>childes</li></ol></li><li>Identify the verb in: <i>The pupils ran quickly to the field.</i></li><li>Fill the gap: She ____ to school every morning. (go / goes / going)</li></ol><h3>SECTION B — COMPOSITION (30 marks)</h3><p>Write a letter to your friend describing <b>your last vacation</b>. Your letter should be at least 120 words.</p><table border="1" cellspacing="0" cellpadding="6"><tr><th>Criteria</th><th>Marks</th></tr><tr><td>Content</td><td>12</td></tr><tr><td>Grammar</td><td>10</td></tr><tr><td>Handwriting</td><td>8</td></tr></table>`;
         const math = `<h3>SECTION A — OBJECTIVES (40 marks)</h3><ol><li>Evaluate: <b>4,508 + 2,976</b></li><li>Express <b>0.75</b> as a fraction in its lowest terms.</li><li>Find the perimeter of a rectangle 12 cm long and 7 cm wide.</li><li>Convert <b>3 hours 25 minutes</b> to minutes.</li></ol><h3>SECTION B — PROBLEM SOLVING (60 marks)</h3><ol><li>A trader bought 45 bags of rice at GH₵ 320 each and sold all at GH₵ 355 each. Calculate her total profit.</li><li>The table shows marks scored by three pupils.<table border="1" cellspacing="0" cellpadding="6"><tr><th>Pupil</th><th>Mark</th></tr><tr><td>Ama</td><td>78</td></tr><tr><td>Kofi</td><td>85</td></tr><tr><td>Esi</td><td>92</td></tr></table>Find the mean mark.</li></ol>`;
         const sci = `<h3>SECTION A (30 marks)</h3><ol><li>State <b>three</b> properties of living things.</li><li>Name the organ used for breathing in fish.</li><li>Explain why it is important to wash fruits before eating.</li></ol><h3>SECTION B (40 marks)</h3><p>Describe the water cycle using the terms <i>evaporation</i>, <i>condensation</i> and <i>precipitation</i>.</p><ul><li>Draw and label a simple diagram.</li><li>State two human activities that pollute water.</li></ul>`;
@@ -253,18 +296,18 @@ console.log("✅ exams.js loaded successfully!");
         const ict = `<h3>SECTION A — OBJECTIVES (20 marks)</h3><ol><li>Which of these is an input device? (Monitor / Keyboard / Printer)</li><li>State the full meaning of <b>CPU</b>.</li></ol><h3>SECTION B — PRACTICAL (30 marks)</h3><ol><li>List the steps for saving a document in Microsoft Word.</li><li>Complete the table.<table border="1" cellspacing="0" cellpadding="6"><tr><th>Device</th><th>Type</th></tr><tr><td>Mouse</td><td>Input</td></tr><tr><td>Speaker</td><td>____</td></tr></table></li></ol>`;
         const rme = `<h3>SECTION A (20 marks)</h3><ol><li>Mention two ways of showing respect to elders.</li><li>State one teaching of the Bible about honesty.</li></ol><h3>SECTION B (30 marks)</h3><p>Explain why hard work is important to the development of a community.</p>`;
         savePapers([
-            mk('primary4', 'English Language', 'Mr. Kwame Mensah', 'End of Term', 'ready', 'paste', '', eng, 1),
-            mk('primary4', 'Mathematics', 'Mr. Kwame Mensah', 'End of Term', 'ready', 'paste', '', math, 2),
-            mk('primary4', 'Science', 'Madam Efua Ansah', 'End of Term', 'ready', 'paste', '', sci, 3),
-            mk('primary4', 'Social Studies', 'Mr. Kojo Antwi', 'End of Term', 'draft', 'paste', '', soc, 4),
-            mk('primary4', 'ICT', 'Mr. Nii Armah Quartey', 'End of Term', 'ready', 'paste', '', ict, 5, 50, '1 hour'),
-            mk('primary4', 'RME', 'Madam Dede Nyarko', 'End of Term', 'draft', 'typed', '', rme, 6, 50, '1 hour'),
-            mk('jhs3', 'Mathematics', 'Mr. Kofi Adjei', 'Mock', 'ready', 'paste', '', math, 1),
-            mk('jhs3', 'English Language', 'Madam Ama Serwaa', 'Mock', 'ready', 'paste', '', eng, 2),
-            mk('jhs3', 'Integrated Science', 'Mr. Yaw Darko', 'Mock', 'draft', 'paste', '', sci, 3),
-            mk('kg2', 'Numeracy', 'Madam Adjoa Larbi', 'Class Test', 'ready', 'paste', '', `<h3>Count and write</h3><ol><li>Count the balls: ⚽⚽⚽⚽ = ____</li><li>Write the number that comes after <b>19</b>.</li><li>Draw <b>5</b> stars.</li></ol>`, 1, 20, '30 mins'),
-            mk('kg2', 'Literacy', 'Madam Adjoa Larbi', 'Class Test', 'ready', 'paste', '', `<h3>Letter sounds</h3><ol><li>Circle the letter <b>B</b>: &nbsp; A &nbsp; B &nbsp; D &nbsp; P</li><li>Match: <b>cat</b> 🐱 &nbsp; <b>sun</b> ☀️</li><li>Trace: a &nbsp; e &nbsp; i &nbsp; o &nbsp; u</li></ol>`, 2, 20, '30 mins'),
-            mk('kg2', 'Creative Arts', 'Madam Esi Nyarko', 'Class Test', 'draft', 'typed', '', `<h3>Colour and draw</h3><ol><li>Colour the Ghana flag correctly.</li><li>Draw your favourite fruit.</li></ol>`, 3, 20, '40 mins')
+            mk('class_basic4', 'English Language', 'End of Term', 'ready', 'paste', eng, 1),
+            mk('class_basic4', 'Mathematics', 'End of Term', 'ready', 'paste', math, 2),
+            mk('class_basic4', 'Science', 'End of Term', 'ready', 'paste', sci, 3),
+            mk('class_basic4', 'Social Studies', 'End of Term', 'draft', 'paste', soc, 4),
+            mk('class_basic4', 'ICT', 'End of Term', 'ready', 'paste', ict, 5, 50, '1 hour'),
+            mk('class_basic4', 'RME', 'End of Term', 'draft', 'typed', rme, 6, 50, '1 hour'),
+            mk('class_jhs3', 'Mathematics', 'Mock', 'ready', 'paste', math, 1),
+            mk('class_jhs3', 'English Language', 'Mock', 'ready', 'paste', eng, 2),
+            mk('class_jhs3', 'Integrated Science', 'Mock', 'draft', 'paste', sci, 3),
+            mk('class_kg2', 'Numeracy', 'Class Test', 'ready', 'paste', `<h3>Count and write</h3><ol><li>Count the balls: ⚽⚽⚽⚽ = ____</li><li>Write the number that comes after <b>19</b>.</li><li>Draw <b>5</b> stars.</li></ol>`, 1, 20, '30 mins'),
+            mk('class_kg2', 'Literacy', 'Class Test', 'ready', 'paste', `<h3>Letter sounds</h3><ol><li>Circle the letter <b>B</b>: &nbsp; A &nbsp; B &nbsp; D &nbsp; P</li><li>Match: <b>cat</b> 🐱 &nbsp; <b>sun</b> ☀️</li><li>Trace: a &nbsp; e &nbsp; i &nbsp; o &nbsp; u</li></ol>`, 2, 20, '30 mins'),
+            mk('class_kg2', 'Creative Arts', 'Class Test', 'draft', 'typed', `<h3>Colour and draw</h3><ol><li>Colour the Ghana flag correctly.</li><li>Draw your favourite fruit.</li></ol>`, 3, 20, '40 mins')
         ]);
         Store.set('exam_seeded', true);
     }
@@ -294,7 +337,7 @@ console.log("✅ exams.js loaded successfully!");
         if (fin) nav.insertBefore(a, fin); else nav.appendChild(a);
     }
     function syncActive() {
-        const map = { 'dashboard-screen': 'feeding-fee', 'class-portal-screen': 'feeding-fee', 'finance-screen': 'finance', 'school-fees-screen': 'finance', 'assessment-screen': 'assessment', 'exams-screen': 'exams', 'toiletries-screen': 'toiletries', 'admin-settings-screen': 'admin-settings' };
+        const map = { 'dashboard-screen': 'feeding-fee', 'class-portal-screen': 'feeding-fee', 'finance-screen': 'finance', 'school-fees-screen': 'finance', 'assessment-screen': 'assessment', 'exams-screen': 'exams', 'toiletries-screen': 'toiletries', 'admin-settings-screen': 'admin-settings', 'attendance-screen': 'attendance' };
         const mod = map[UI.currentScreen];
         document.querySelectorAll('.sidebar-link').forEach(l => {
             const oc = l.getAttribute('onclick') || '';
@@ -324,7 +367,7 @@ console.log("✅ exams.js loaded successfully!");
         </div>
         <div class="exm-topbar">
             <div class="exm-field exm-grow"><label>Search class or subject</label>
-                <input id="exm-search" class="form-input" placeholder="🔍 e.g. Primary 4 or Mathematics" value="${esc(S.search)}" oninput="UI.exmSet('search', this.value)"></div>
+                <input id="exm-search" class="form-input" placeholder="🔍 e.g. Basic 4 or Mathematics" value="${esc(S.search)}" oninput="UI.exmSet('search', this.value)"></div>
             <div class="exm-field"><label>Academic Year</label>
                 <select class="form-select" onchange="UI.exmSet('year', this.value)">${years().map(y => `<option ${S.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
             <div class="exm-field"><label>Term</label>
@@ -344,19 +387,20 @@ console.log("✅ exams.js loaded successfully!");
     function renderClasses() {
         const host = document.getElementById('exm-body');
         const q = S.search.trim().toLowerCase();
-        const match = c => !q || c.name.toLowerCase().includes(q) || c.level.toLowerCase().includes(q) || classPapers(c.id).some(p => p.subject.toLowerCase().includes(q));
+        const all = classes();
+        const match = c => !q || c.name.toLowerCase().includes(q) || groupLabel(c).toLowerCase().includes(q) || classPapers(c.id).some(p => p.subject.toLowerCase().includes(q));
         let html = '';
-        LEVELS.forEach(lv => {
-            const group = CLASSES.filter(c => c.level === lv && match(c));
+        GROUPS.forEach(([label]) => {
+            const group = all.filter(c => groupLabel(c) === label && match(c));
             if (!group.length) return;
-            html += `<div class="exm-group"><h2 class="exm-group-title">${lv}</h2><div class="exm-grid">`;
+            html += `<div class="exm-group"><h2 class="exm-group-title">${label}</h2><div class="exm-grid">`;
             group.forEach(c => {
                 const st = stats(c.id);
                 html += `
                 <article class="exm-card" tabindex="0" onclick="UI.exmOpenClass('${c.id}')" onkeydown="if(event.key==='Enter')UI.exmOpenClass('${c.id}')">
                     <div class="exm-card-top">
-                        <span class="exm-avatar">${c.icon}</span>
-                        <div><h3>${esc(c.name)}</h3><p class="exm-teacher">${esc(c.teacher)}</p></div>
+                        <span class="exm-avatar">${iconOf(c)}</span>
+                        <div><h3>${esc(c.name)}</h3><p class="exm-teacher">${esc(teacherOf(c))}</p></div>
                         <span class="exm-roll">${rollOf(c)} pupils</span>
                     </div>
                     <div class="exm-progress-line"><span>${st.uploaded} / ${st.expected} subjects uploaded</span><span>${st.pct}%</span></div>
@@ -374,7 +418,7 @@ console.log("✅ exams.js loaded successfully!");
             });
             html += `</div></div>`;
         });
-        host.innerHTML = html || `<div class="exm-empty"><div class="exm-empty-icon">🔍</div><h3>No classes match “${esc(S.search)}”</h3><p>Try a class name like Primary 4, or a subject like Mathematics.</p></div>`;
+        host.innerHTML = html || `<div class="exm-empty"><div class="exm-empty-icon">🔍</div><h3>No classes match “${esc(S.search)}”</h3><p>Try a class name like Basic 4, or a subject like Mathematics.</p></div>`;
     }
 
     function subjectRows(list) {
@@ -402,10 +446,10 @@ console.log("✅ exams.js loaded successfully!");
         <nav class="exm-crumb"><a href="#" onclick="UI.exmBack();return false;">Exams</a> <span>›</span> <strong>${esc(c.name)}</strong></nav>
         <div class="exm-class-head">
             <div class="exm-class-id">
-                <span class="exm-avatar big">${c.icon}</span>
+                <span class="exm-avatar big">${iconOf(c)}</span>
                 <div>
                     <h2>${esc(c.name)}</h2>
-                    <p class="text-muted">${esc(c.teacher)} · Term ${S.term}, ${S.year} · ${rollOf(c)} pupils</p>
+                    <p class="text-muted">${esc(teacherOf(c))} · Term ${S.term}, ${S.year} · ${rollOf(c)} pupils</p>
                     <div class="exm-progress-line"><span>${st.uploaded} / ${st.expected} subjects uploaded</span><span>${st.ready} ready</span></div>
                     <div class="exm-bar wide"><i style="width:${st.pct}%"></i></div>
                 </div>
@@ -564,7 +608,7 @@ console.log("✅ exams.js loaded successfully!");
         const p = id ? papers().find(x => x.id === id) : null;
         S.editId = id || null;
         S.tab = p ? (p.hasFile ? 'upload' : p.source === 'typed' ? 'type' : 'paste') : 'upload';
-        S.file = p && p.hasFile ? { name: p.fileName, size: p.fileSize, existing: true, id: p.id } : null;
+        S.file = p && p.hasFile ? { name: p.fileName, size: p.fileSize, existing: true, id: p.id, cloud: !!p.fileCloud } : null;
         const c = cls(S.classId);
         const known = p && !COMMON.includes(p.subject);
         const d = document.getElementById('exm-drawer');
@@ -583,7 +627,7 @@ console.log("✅ exams.js loaded successfully!");
                     </select>
                     <input id="exm-subject-other" class="form-input" style="margin-top:.5rem;${known ? '' : 'display:none;'}" placeholder="Type custom subject" value="${known ? esc(p.subject) : ''}">
                 </div>
-                <div class="form-group"><label>Subject Teacher *</label><input id="exm-teacher" class="form-input" value="${esc(p ? p.teacher : c.teacher)}"></div>
+                <div class="form-group"><label>Subject Teacher *</label><input id="exm-teacher" class="form-input" value="${esc(p ? p.teacher : teacherOf(c))}"></div>
                 <div class="form-group"><label>Exam Type *</label><select id="exm-type" class="form-select">${TYPES.map(t => `<option ${p && p.type === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
                 <div class="form-group"><label>Exam Date</label><input type="date" id="exm-date" class="form-input" value="${p ? p.date : today()}"></div>
                 <div class="form-group"><label>Duration</label><input id="exm-duration" class="form-input" placeholder="1 hour 30 mins" value="${esc(p ? p.duration : '1 hour 30 mins')}"></div>
@@ -854,10 +898,10 @@ console.log("✅ exams.js loaded successfully!");
 
     function showExams() {
         UI.closeSidebar();
-        ['dashboard-screen', 'school-fees-screen', 'finance-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen', 'setup-screen', 'login-screen', 'forgot-password-screen'].forEach(id => {
+        ['dashboard-screen', 'school-fees-screen', 'finance-screen', 'assessment-screen', 'toiletries-screen', 'class-portal-screen', 'admin-settings-screen', 'attendance-screen', 'setup-screen', 'login-screen', 'forgot-password-screen'].forEach(id => {
             const el = document.getElementById(id); if (el) el.style.display = 'none';
         });
-        ensureChrome(); ensureSidebar(); seed();
+        ensureChrome(); ensureSidebar(); migrateExamClassIds(); seed();
         document.getElementById('exams-screen').style.display = 'block';
         UI.currentScreen = 'exams-screen';
         render(); syncActive();
@@ -882,6 +926,10 @@ console.log("✅ exams.js loaded successfully!");
     if (UI.openFinance) {
         const origFin = UI.openFinance.bind(UI);
         UI.openFinance = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; origFin(); syncActive(); };
+    }
+    if (UI.openAttendance) {
+        const origAtt = UI.openAttendance.bind(UI);
+        UI.openAttendance = function () { const e = document.getElementById('exams-screen'); if (e) e.style.display = 'none'; origAtt(); syncActive(); };
     }
     const origRemote = UI.onRemoteUpdate ? UI.onRemoteUpdate.bind(UI) : null;
     UI.onRemoteUpdate = function (key) {
@@ -1067,6 +1115,7 @@ console.log("✅ exams.js loaded successfully!");
     });
 
     ensureSidebar();
+    migrateExamClassIds();
     seed();
     refreshCacheIndex();
 })();
