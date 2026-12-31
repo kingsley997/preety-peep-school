@@ -63,8 +63,8 @@ console.log("✅ exams.js loaded successfully!");
         return ((live && live.students) || []).length;
     };
 
-    const SCHOOL = { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
-
+    // js/exams.js — REPLACE the existing `const SCHOOL = { ... };` line with:
+    const SCHOOL = window.SchoolInfoProxy ? SchoolInfoProxy() : { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
     const papers = () => Store.get('exam_papers') || [];
     const savePapers = list => Store.set('exam_papers', list);
     const officer = () => (UI.currentSession && UI.currentSession.username) || 'Unknown';

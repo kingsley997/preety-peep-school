@@ -64,7 +64,8 @@ console.log("✅ attendance.js loaded successfully!");
     ]).map(c => ({ id: c.id, name: c.name, level: c.group || c.level, teacher: c.teacher }));
     const LEVELS = ['Pre-School', 'Lower Primary', 'Upper Primary', 'JHS'];
     const cls = id => CLASSES.find(c => c.id === id);
-    const SCHOOL = { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
+    // js/attendance.js — REPLACE the existing `const SCHOOL = { ... };` line with:
+    const SCHOOL = window.SchoolInfoProxy ? SchoolInfoProxy() : { name: 'MOUNT ZION ROYAL COMPLEX', address: 'P.O. Box 128, Kasoa, Central Region', phone: '+233 24 000 0000', logo: 'images/Mount-Zion-Royal-Complex-Crest.png' };
     const REASONS = ['Sick', 'Family issue', 'Travel', 'No excuse', 'Other'];
     let rngState = 20260101;
     const rnd = () => { rngState = (rngState * 1103515245 + 12345) & 0x7fffffff; return rngState; };
